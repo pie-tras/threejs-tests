@@ -11,12 +11,15 @@ const props = withDefaults(
     ephemeris?: EphemerisCache
     textureBaseUrl?: string
     maxPixelRatio?: number
+    /** Show the frame-debug overlay. */
+    debug?: boolean
   }>(),
   {
     time: undefined,
     ephemeris: undefined,
     textureBaseUrl: `${import.meta.env.BASE_URL}textures/`,
     maxPixelRatio: 2,
+    debug: false,
   },
 )
 
@@ -37,6 +40,7 @@ onMounted(() => {
     maxPixelRatio: props.maxPixelRatio,
     ephemeris: props.ephemeris,
     onEphemerisStatus: (status) => emit('ephemeris-status', status),
+    debug: props.debug,
   })
   if (props.time !== undefined) renderer.setTime(props.time)
 })
@@ -46,6 +50,11 @@ watch(
   (time) => {
     if (time !== undefined) renderer?.setTime(time)
   },
+)
+
+watch(
+  () => props.debug,
+  (debug) => renderer?.setDebug(debug),
 )
 
 onBeforeUnmount(() => {

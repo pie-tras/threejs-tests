@@ -1,4 +1,4 @@
-import { Material, Mesh, Object3D, Texture, type BufferGeometry } from 'three'
+import { Line, Material, Mesh, Object3D, Points, Texture, type BufferGeometry } from 'three'
 
 /**
  * Scene units are kilometres so OEM / ANISE output (km, km/s) can be used directly
@@ -13,7 +13,7 @@ export function disposeObject(root: Object3D): void {
   const materials = new Set<Material>()
 
   root.traverse((obj) => {
-    if (obj instanceof Mesh) {
+    if (obj instanceof Mesh || obj instanceof Line || obj instanceof Points) {
       geometries.add(obj.geometry)
       const mats: Material[] = Array.isArray(obj.material) ? obj.material : [obj.material]
       mats.forEach((m) => materials.add(m))

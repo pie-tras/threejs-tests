@@ -1,6 +1,7 @@
 import { AmbientLight, Color, PerspectiveCamera, Scene } from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { createEphemerisState, type EphemerisCache } from './ephemeris'
+import { DebugOverlay } from './three-debug'
 import { Earth } from './three-earth'
 import { Sun } from './three-sun'
 import { EARTH_RADIUS_KM } from './three-util'
@@ -31,6 +32,8 @@ export interface OrbitRendererOptions extends ViewportOptions {
   ephemeris?: EphemerisCache
   /** Called when ephemeris availability for the current time changes. */
   onEphemerisStatus?: (status: EphemerisStatus) => void
+  /** Show the frame-debug overlay (axes, equator/ecliptic, Sun line). */
+  debug?: boolean
 }
 
 export type EphemerisStatus =
@@ -61,6 +64,7 @@ export class OrbitRenderer {
   readonly controls: OrbitControls
   readonly earth: Earth
   readonly sun: Sun
+  readonly debugOverlay: DebugOverlay
 
   private readonly unsubscribers: Array<() => void> = []
   private readonly ephemeris: EphemerisCache | undefined
@@ -99,6 +103,11 @@ export class OrbitRenderer {
     this.scene.add(this.sun.object)
     // Faint fill so the night side isn't pure black (until the night-lights shader).
     this.scene.add(new AmbientLight(0xffffff, 0.08))
+
+    this.debugOverlay = new DebugOverlay()
+    this.scene.add(this.debugOverlay.world)
+    this.earth.object.add(this.debugOverlay.body) // follows Earth's live orientation
+    this.debugOverlay.setVisible(options.debug ?? false)
 
     this.ephemeris = options.ephemeris
     this.onEphemerisStatus = options.onEphemerisStatus
@@ -152,12 +161,18 @@ export class OrbitRenderer {
     )
   }
 
+  setDebug(enabled: boolean): void {
+    this.debugOverlay.setVisible(enabled)
+    this.viewport.requestRender()
+  }
+
   dispose(): void {
     this.disposed = true
     this.unsubscribers.forEach((u) => u())
     this.controls.dispose()
     this.earth.dispose()
     this.sun.dispose()
+    this.debugOverlay.dispose()
     this.viewport.dispose()
   }
 
@@ -165,6 +180,7 @@ export class OrbitRenderer {
     const s = this.ephemerisState
     this.earth.setOrientation(s.earthOrientation)
     this.sun.setPosition(s.sunPositionKm)
+    this.debugOverlay.setSunPosition(s.sunPositionKm)
     this.viewport.requestRender()
     const st = this.status
     if (st.state !== 'ready' || st.earthFrame !== s.earthFrame) {

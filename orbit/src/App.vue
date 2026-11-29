@@ -4,6 +4,7 @@ import OrbitRender from './orbit/OrbitRender.vue'
 import { EphemerisCache, HttpEphemerisSource } from './orbit/ephemeris'
 import { SimClock } from './orbit/sim-clock'
 import type { EphemerisStatus } from './orbit/three-orbit'
+import { DEBUG_COLORS } from './orbit/three-debug'
 
 // --- Time -------------------------------------------------------------------
 // The clock lives at app level and is pushed into every view as a plain number.
@@ -17,6 +18,15 @@ const playing = ref(true)
 const rate = ref(1)
 const editTime = ref(toInputValue(timeMs.value))
 const ephemerisStatus = ref<EphemerisStatus>({ state: 'idle' })
+const debug = ref(false)
+
+const hex = (c: number) => `#${c.toString(16).padStart(6, '0')}`
+const debugLegend = [
+  { color: hex(DEBUG_COLORS.earth), label: 'Earth spin axis + equator (live)' },
+  { color: hex(DEBUG_COLORS.j2000), label: 'J2000 pole (EME2000 Z)' },
+  { color: hex(DEBUG_COLORS.ecliptic), label: 'Ecliptic pole + plane (23.44°)' },
+  { color: hex(DEBUG_COLORS.sun), label: 'Earth → Sun' },
+]
 
 const stopTick = clock.onTick((t) => {
   timeMs.value = t
@@ -112,6 +122,12 @@ function startDrag(e: PointerEvent) {
       <button @click="sidebarOpen = !sidebarOpen">Toggle sidebar (animated)</button>
       <button @click="showSecond = !showSecond">Toggle split view</button>
       <button @click="mounted = !mounted">{{ mounted ? 'Unmount' : 'Mount' }}</button>
+      <label><input v-model="debug" type="checkbox" /> Debug axes</label>
+      <ul v-if="debug" class="legend">
+        <li v-for="item in debugLegend" :key="item.label">
+          <span class="swatch" :style="{ background: item.color }" />{{ item.label }}
+        </li>
+      </ul>
     </header>
 
     <div class="timebar">
@@ -142,6 +158,7 @@ function startDrag(e: PointerEvent) {
             v-if="mounted"
             :time="timeMs"
             :ephemeris="ephemeris"
+            :debug="debug"
             @ephemeris-status="ephemerisStatus = $event"
           />
         </div>
@@ -153,6 +170,7 @@ function startDrag(e: PointerEvent) {
             v-if="mounted"
             :time="timeMs"
             :ephemeris="ephemeris"
+            :debug="debug"
             @ephemeris-status="ephemerisStatus = $event"
           />
         </section>
@@ -163,6 +181,7 @@ function startDrag(e: PointerEvent) {
               v-if="mounted"
               :time="timeMs"
               :ephemeris="ephemeris"
+              :debug="debug"
               @ephemeris-status="ephemerisStatus = $event"
             />
           </section>
@@ -189,6 +208,22 @@ body,
   display: flex;
   flex-direction: column;
   height: 100%;
+}
+.legend {
+  display: flex;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.85em;
+  flex-wrap: wrap;
+}
+.swatch {
+  display: inline-block;
+  width: 14px;
+  height: 3px;
+  margin-right: 5px;
+  vertical-align: middle;
 }
 .timebar {
   display: flex;
