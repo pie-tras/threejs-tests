@@ -1,4 +1,4 @@
-import { Group, Mesh, SphereGeometry } from 'three'
+import { Group, Mesh, SphereGeometry, type Quaternion } from 'three'
 import { applyColorMap, createEarthDayMaterial, loadColorTexture } from './three-mat'
 import { disposeObject, EARTH_RADIUS_KM } from './three-util'
 
@@ -15,9 +15,9 @@ export interface EarthOptions {
  * Textured Earth globe in a Z-up, body-fixed (ECEF-like) frame:
  *   +X → 0° lon on the equator, +Y → 90°E, +Z → north pole.
  *
- * `object` is the Earth's body-fixed frame. To place it in an inertial frame later,
- * set `object.quaternion` from the ANISE body-fixed → inertial rotation; anything
- * parented to `object` (ground stations, etc.) follows the rotation.
+ * `object` is the Earth's body-fixed frame, oriented in the EME2000 world frame by
+ * `setOrientation` (ANISE ITRF93 → EME2000 rotation). Anything parented to `object`
+ * (ground stations, etc.) follows Earth's rotation.
  */
 export class Earth {
   readonly object = new Group()
@@ -52,6 +52,11 @@ export class Earth {
         applyColorMap(this.material, texture)
       },
     )
+  }
+
+  /** Set the body-fixed → EME2000 rotation. */
+  setOrientation(q: Quaternion): void {
+    this.object.quaternion.copy(q)
   }
 
   dispose(): void {
