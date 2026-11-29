@@ -2,6 +2,7 @@ import { AmbientLight, Color, PerspectiveCamera, Scene, Vector3 } from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { createEphemerisState, type EphemerisCache } from './ephemeris'
 import type { OemClient, OemSummary } from './oem-client'
+import { propagateKepler } from './orbit-math'
 import { SatelliteTrack } from './satellite-track'
 import { DebugOverlay, EARTH_ARC_HALF_SPAN_MS } from './three-debug'
 import { Earth } from './three-earth'
@@ -364,13 +365,21 @@ export class OrbitRenderer {
 
   private updateSatellite(entry: SatelliteEntry, t: number): void {
     const { track, view } = entry
-    // Outside coverage, show the data and propagated orbit from the nearest data
-    // state (start or end of the OEM) but hide the marker: there is no data for now.
+    // Outside coverage everything hangs off the nearest data state (start or end of
+    // the OEM): the data path and osculating orbit around it, and an *estimated*
+    // marker extrapolated along that two-body orbit to the current time (forward
+    // past the end, backward before the start).
     const inCoverage = track.covers(t)
     const tRef = track.clampTime(t)
 
     if (track.evaluate(tRef, _satPos, _satVel)) {
-      view.setMarker(_satPos, inCoverage)
+      if (inCoverage) {
+        view.setMarker(_satPos, 'data')
+      } else if (propagateKepler(_satPos, _satVel, (t - tRef) / 1000, _estPos)) {
+        view.setMarker(_estPos, 'estimated')
+      } else {
+        view.hide() // unbound orbit: nothing sensible to extrapolate
+      }
 
       if (!(Math.abs(tRef - entry.orbitAt) < SAT_GEOMETRY_REFRESH_MS)) {
         view.setOrbitFromState(_satPos, _satVel)
@@ -473,6 +482,7 @@ export class OrbitRenderer {
 
 const _satPos = new Vector3()
 const _satVel = new Vector3()
+const _estPos = new Vector3()
 
 /** Half the orbital period at `t` (capped), or a default when unknown. */
 function pathHalfSpanMs(track: SatelliteTrack, t: number): number {

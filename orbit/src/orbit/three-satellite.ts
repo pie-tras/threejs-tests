@@ -29,7 +29,8 @@ const ORBIT_SEGMENTS = 256
 
 /**
  * A spacecraft from an OEM (EME2000 km, added to the scene root):
- *   - marker: constant-pixel-size dot at the current interpolated position
+ *   - marker: constant-pixel-size dot. In the satellite colour at an interpolated
+ *     OEM position; in the estimate tint when extrapolated (two-body) past the data
  *   - data path (solid, satellite colour): the OEM's own states, ± half an orbit
  *   - propagated orbit (dashed, lighter tint): the osculating two-body ellipse
  *     through a state — where the craft would go with no perturbations. Overlaying
@@ -41,6 +42,8 @@ export class Satellite {
   readonly color: string
 
   private readonly marker: Points
+  private readonly dataColor: Color
+  private readonly estimateColor: Color
   private readonly path: Line
   private readonly orbit: LineLoop
   private readonly orbitXyz = new Float32Array(ORBIT_SEGMENTS * 3)
@@ -51,6 +54,10 @@ export class Satellite {
   ) {
     this.color = String(style.color)
     const color = new Color(style.color)
+    // Lighter tint + dashes / tinted marker: clearly "estimated", not data.
+    const tint = color.clone().lerp(new Color(0xffffff), 0.45)
+    this.dataColor = color
+    this.estimateColor = tint
 
     const markerGeom = new BufferGeometry()
     markerGeom.setAttribute('position', new Float32BufferAttribute([0, 0, 0], 3))
@@ -75,8 +82,6 @@ export class Satellite {
     this.path.name = `sat-${key}-path`
     this.path.visible = false
 
-    // Lighter tint + dashes: clearly "derived", not data.
-    const tint = color.clone().lerp(new Color(0xffffff), 0.45)
     this.orbit = new LineLoop(
       new BufferGeometry(),
       new LineDashedMaterial({
@@ -94,10 +99,16 @@ export class Satellite {
     this.object.add(this.orbit, this.path, this.marker)
   }
 
-  /** Position the marker (EME2000 km) and show/hide it. */
-  setMarker(positionKm: Vector3, visible: boolean): void {
+  /**
+   * Position the marker (EME2000 km). 'data': interpolated from the OEM;
+   * 'estimated': two-body extrapolation past the data (tinted).
+   */
+  setMarker(positionKm: Vector3, kind: 'data' | 'estimated'): void {
     this.marker.position.copy(positionKm)
-    this.marker.visible = visible
+    ;(this.marker.material as PointsMaterial).color.copy(
+      kind === 'data' ? this.dataColor : this.estimateColor,
+    )
+    this.marker.visible = true
   }
 
   /** Replace the data path polyline (packed xyz, EME2000 km). */

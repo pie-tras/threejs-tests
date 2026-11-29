@@ -158,10 +158,24 @@ function goToOem(o: OemSummary) {
 }
 
 const inCoverage = (o: OemSummary) => timeMs.value >= o.startMs && timeMs.value <= o.endMs
-const coverageText = (o: OemSummary) =>
-  inCoverage(o)
-    ? 'In coverage'
-    : `Outside coverage — orbit from data ${timeMs.value < o.startMs ? 'start' : 'end'}`
+/** Coverage status; outside it the marker is a two-body estimate from the nearest data. */
+function coverageText(o: OemSummary): string {
+  if (inCoverage(o)) return 'OEM data'
+  const before = timeMs.value < o.startMs
+  const gap = formatDuration(before ? o.startMs - timeMs.value : timeMs.value - o.endMs)
+  return before
+    ? `Estimated — ${gap} before data start (two-body)`
+    : `Estimated — ${gap} after data end (two-body)`
+}
+
+function formatDuration(ms: number): string {
+  const s = Math.round(ms / 1000)
+  if (s < 60) return `${s} s`
+  if (s < 3600) return `${Math.floor(s / 60)} min ${s % 60} s`
+  if (s < 86_400) return `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`
+  const d = s / 86_400
+  return d < 365 ? `${d.toFixed(1)} d` : `${(d / 365.25).toFixed(2)} y`
+}
 
 // --- Layout stress test -------------------------------------------------------
 
@@ -258,7 +272,7 @@ function startDrag(e: PointerEvent) {
                 {{ formatUtc(o.startMs) }} → {{ formatUtc(o.endMs) }} · {{ o.stateCount }} states
               </div>
               <div class="row">
-                <span :class="inCoverage(o) ? 'covered' : 'muted'">
+                <span :class="inCoverage(o) ? 'covered' : 'estimated'">
                   {{ coverageText(o) }}
                 </span>
                 <button @click="goToOem(o)">Go to start</button>
@@ -367,6 +381,9 @@ body,
 }
 .muted {
   color: #9a9a9a;
+}
+.estimated {
+  color: #ffcc80;
 }
 .covered {
   color: #69f0ae;
