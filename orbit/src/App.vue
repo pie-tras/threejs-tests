@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { computed, markRaw, onBeforeUnmount, onMounted, ref } from 'vue'
 import OrbitRender from './orbit/OrbitRender.vue'
+import ClockText from './components/ClockText.vue'
+import OemCoverage from './components/OemCoverage.vue'
+import { formatUtc } from './components/time-format'
 import { EphemerisCache, HttpEphemerisSource } from './orbit/ephemeris'
 import { SimClock } from './orbit/sim-clock'
 import { OemClient, sanitizeOemKey, type OemSummary } from './orbit/oem-client'
@@ -15,11 +18,13 @@ const clock = markRaw(new SimClock())
 const ephemeris = markRaw(new EphemerisCache(new HttpEphemerisSource('/api')))
 const oemClient = markRaw(new OemClient('/api'))
 
-const timeMs = ref(clock.nowSecond())
-const live = ref(true)
+// App deliberately holds no per-tick state: ticking text lives in ClockText /
+// OemCoverage, so this template (with its <select>s) only re-renders on user actions.
+// `live` changes rarely; assigning an unchanged value doesn't re-render.
+const live = ref(clock.live)
 const playing = ref(true)
 const rate = ref(1)
-const editTime = ref(toInputValue(timeMs.value))
+const editTime = ref(toInputValue(clock.nowSecond()))
 const ephemerisStatus = ref<EphemerisStatus>({ state: 'idle' })
 const debug = ref(false)
 const stats = ref(false)
@@ -35,8 +40,7 @@ const debugLegend = [
   { color: hex(DEBUG_COLORS.earthOrbit), label: 'Earth orbit (±6 h)' },
 ]
 
-const stopTick = clock.onTick((t) => {
-  timeMs.value = t
+const stopTick = clock.onTick(() => {
   live.value = clock.live
 })
 onBeforeUnmount(() => {
@@ -72,10 +76,6 @@ function togglePlay() {
 function changeRate(e: Event) {
   clock.setRate(Number((e.target as HTMLSelectElement).value))
   syncControls()
-}
-
-function formatUtc(ms: number): string {
-  return `${new Date(ms).toISOString().slice(0, 19).replace('T', ' ')} UTC`
 }
 
 function toInputValue(ms: number): string {
@@ -157,26 +157,6 @@ function goToOem(o: OemSummary) {
   syncControls()
 }
 
-const inCoverage = (o: OemSummary) => timeMs.value >= o.startMs && timeMs.value <= o.endMs
-/** Coverage status; outside it the marker is a two-body estimate from the nearest data. */
-function coverageText(o: OemSummary): string {
-  if (inCoverage(o)) return 'OEM data'
-  const before = timeMs.value < o.startMs
-  const gap = formatDuration(before ? o.startMs - timeMs.value : timeMs.value - o.endMs)
-  return before
-    ? `Estimated — ${gap} before data start (two-body)`
-    : `Estimated — ${gap} after data end (two-body)`
-}
-
-function formatDuration(ms: number): string {
-  const s = Math.round(ms / 1000)
-  if (s < 60) return `${s} s`
-  if (s < 3600) return `${Math.floor(s / 60)} min ${s % 60} s`
-  if (s < 86_400) return `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`
-  const d = s / 86_400
-  return d < 365 ? `${d.toFixed(1)} d` : `${(d / 365.25).toFixed(2)} y`
-}
-
 // --- Layout stress test -------------------------------------------------------
 
 // Test harness: every control here changes the renderer's container size in a
@@ -226,14 +206,16 @@ function startDrag(e: PointerEvent) {
     </header>
 
     <div class="timebar">
-      <time class="clock" :datetime="new Date(timeMs).toISOString()">{{ formatUtc(timeMs) }}</time>
+      <ClockText :clock="clock" />
       <span v-if="live" class="live">LIVE</span>
       <button @click="togglePlay">{{ playing ? 'Pause' : 'Play' }}</button>
-      <select :value="rate" @change="changeRate">
-        <option :value="1">1×</option>
-        <option :value="60">60×</option>
-        <option :value="600">600×</option>
-        <option :value="3600">3600×</option>
+      <!-- Must not re-render per clock tick (re-applied bindings make an open native
+           dropdown flicker), hence ClockText / OemCoverage own the ticking text. -->
+      <select :value="String(rate)" aria-label="Time rate" @change="changeRate">
+        <option value="1">1×</option>
+        <option value="60">60×</option>
+        <option value="600">600×</option>
+        <option value="3600">3600×</option>
       </select>
       <form class="set-time" @submit.prevent="applyEditTime">
         <input v-model="editTime" type="datetime-local" step="1" aria-label="Time (UTC)" />
@@ -272,9 +254,7 @@ function startDrag(e: PointerEvent) {
                 {{ formatUtc(o.startMs) }} → {{ formatUtc(o.endMs) }} · {{ o.stateCount }} states
               </div>
               <div class="row">
-                <span :class="inCoverage(o) ? 'covered' : 'estimated'">
-                  {{ coverageText(o) }}
-                </span>
+                <OemCoverage :clock="clock" :summary="o" />
                 <button @click="goToOem(o)">Go to start</button>
                 <button @click="removeOem(o.key)">Remove</button>
               </div>
@@ -382,12 +362,6 @@ body,
 .muted {
   color: #9a9a9a;
 }
-.estimated {
-  color: #ffcc80;
-}
-.covered {
-  color: #69f0ae;
-}
 .oem-list .swatch {
   width: 10px;
   height: 10px;
@@ -426,12 +400,6 @@ body,
   padding: 6px 12px;
   border-bottom: 1px solid #333;
   flex-wrap: wrap;
-}
-.clock {
-  font-family: ui-monospace, monospace;
-  font-size: 1.1em;
-  font-variant-numeric: tabular-nums;
-  min-width: 23ch;
 }
 .live {
   background: #c62828;
