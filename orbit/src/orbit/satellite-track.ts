@@ -1,8 +1,6 @@
 import { Vector3 } from 'three'
 import type { OemClient, OemStates, OemSummary } from './oem-client'
-
-/** Earth GM (km³/s²), for estimating the orbital period from a state. */
-const MU_EARTH = 398600.4418
+import { periodMs } from './orbit-math'
 
 export interface SatelliteTrackOptions {
   /** Span of each fetched chunk. Default 1 h. */
@@ -67,6 +65,11 @@ export class SatelliteTrack {
     return timeMs >= this.summary.startMs && timeMs <= this.summary.endMs
   }
 
+  /** Nearest time within the OEM's coverage. */
+  clampTime(timeMs: number): number {
+    return Math.min(Math.max(timeMs, this.summary.startMs), this.summary.endMs)
+  }
+
   /** Clamp a span to the OEM's coverage; null if they don't overlap. */
   clampToCoverage(fromMs: number, toMs: number): [number, number] | null {
     const a = Math.max(fromMs, this.summary.startMs)
@@ -102,9 +105,7 @@ export class SatelliteTrack {
    */
   periodMs(timeMs: number): number | null {
     if (!this.evaluate(timeMs, _p, _v)) return null
-    const a = 1 / (2 / _p.length() - _v.lengthSq() / MU_EARTH)
-    if (!(a > 0)) return null
-    return 2 * Math.PI * Math.sqrt((a * a * a) / MU_EARTH) * 1000
+    return periodMs(_p, _v)
   }
 
   /** Load every chunk overlapping [fromMs, toMs] ∩ coverage. */

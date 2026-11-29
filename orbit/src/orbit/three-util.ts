@@ -1,4 +1,6 @@
 import {
+  BufferAttribute,
+  DynamicDrawUsage,
   Line,
   Material,
   Mesh,
@@ -49,4 +51,26 @@ export function disposeMaterial(material: Material): void {
     if (value instanceof Texture) value.dispose()
   }
   material.dispose()
+}
+
+/**
+ * Update a line's vertices in place, reusing its GPU buffer when the new data fits
+ * (lines that change every frame would otherwise allocate a new buffer each time).
+ * Grows the buffer geometrically when needed. Hides the line if < 2 points.
+ */
+export function setLinePositions(line: Line, xyz: ArrayLike<number>, count = xyz.length / 3): void {
+  const geometry = line.geometry
+  let attr = geometry.getAttribute('position') as BufferAttribute | undefined
+  if (!attr || attr.count < count) {
+    const capacity = Math.max(count, Math.ceil((attr?.count ?? 0) * 1.5), 16)
+    attr = new BufferAttribute(new Float32Array(capacity * 3), 3)
+    attr.setUsage(DynamicDrawUsage)
+    geometry.setAttribute('position', attr)
+  }
+  const arr = attr.array as Float32Array
+  for (let i = 0; i < count * 3; i++) arr[i] = xyz[i]!
+  attr.needsUpdate = true
+  geometry.setDrawRange(0, count)
+  geometry.computeBoundingSphere()
+  line.visible = count >= 2
 }

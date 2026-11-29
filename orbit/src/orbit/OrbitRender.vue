@@ -7,12 +7,18 @@ import {
   type CameraUp,
   type EphemerisStatus,
   type SatelliteSpec,
+  type TimeSource,
 } from './three-orbit'
 
 const props = withDefaults(
   defineProps<{
-    /** Displayed time, UTC Unix ms. */
+    /** Displayed time, UTC Unix ms. Ignored when `clock` is given. */
     time?: number
+    /**
+     * Clock polled every frame for smooth motion (e.g. a markRaw'd SimClock). Takes
+     * precedence over `time`.
+     */
+    clock?: TimeSource
     /** Ephemeris data source; share one instance across views. Pass a markRaw()'d object. */
     ephemeris?: EphemerisCache
     textureBaseUrl?: string
@@ -30,6 +36,7 @@ const props = withDefaults(
   }>(),
   {
     time: undefined,
+    clock: undefined,
     ephemeris: undefined,
     textureBaseUrl: `${import.meta.env.BASE_URL}textures/`,
     maxPixelRatio: 2,
@@ -62,16 +69,23 @@ onMounted(() => {
     stats: props.stats,
     cameraUp: props.cameraUp,
     oemClient: props.oemClient,
+    timeSource: props.clock,
   })
   if (props.oemClient) renderer.setSatellites(rawSatellites())
-  if (props.time !== undefined) renderer.setTime(props.time)
+  if (props.clock) renderer.setTime(props.clock.now())
+  else if (props.time !== undefined) renderer.setTime(props.time)
 })
 
 watch(
   () => props.time,
   (time) => {
-    if (time !== undefined) renderer?.setTime(time)
+    if (time !== undefined && !props.clock) renderer?.setTime(time)
   },
+)
+
+watch(
+  () => props.clock,
+  (clock) => renderer?.setTimeSource(clock ?? null),
 )
 
 watch(

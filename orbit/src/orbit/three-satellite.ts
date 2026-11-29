@@ -1,17 +1,22 @@
 import {
+  BufferAttribute,
   BufferGeometry,
   CanvasTexture,
   Color,
+  DynamicDrawUsage,
   Float32BufferAttribute,
   Group,
   Line,
   LineBasicMaterial,
+  LineDashedMaterial,
+  LineLoop,
   Points,
   PointsMaterial,
   type Texture,
   type Vector3,
 } from 'three'
-import { disposeObject } from './three-util'
+import { osculatingOrbitPoints } from './orbit-math'
+import { disposeObject, setLinePositions } from './three-util'
 
 export interface SatelliteStyle {
   color: number | string
@@ -19,10 +24,16 @@ export interface SatelliteStyle {
   markerPx?: number
 }
 
+/** Vertices around the osculating orbit loop. */
+const ORBIT_SEGMENTS = 256
+
 /**
- * A spacecraft from an OEM: a constant-pixel-size marker at its current position
- * and its orbit path (± half a period around now). EME2000 km, so it's added to the
- * scene root directly.
+ * A spacecraft from an OEM (EME2000 km, added to the scene root):
+ *   - marker: constant-pixel-size dot at the current interpolated position
+ *   - data path (solid, satellite colour): the OEM's own states, ± half an orbit
+ *   - propagated orbit (dashed, lighter tint): the osculating two-body ellipse
+ *     through a state — where the craft would go with no perturbations. Overlaying
+ *     the data path shows how far real motion (J2, drag, …) departs from it.
  */
 export class Satellite {
   readonly object = new Group()
@@ -31,6 +42,8 @@ export class Satellite {
 
   private readonly marker: Points
   private readonly path: Line
+  private readonly orbit: LineLoop
+  private readonly orbitXyz = new Float32Array(ORBIT_SEGMENTS * 3)
 
   constructor(
     readonly key: string,
@@ -57,29 +70,56 @@ export class Satellite {
 
     this.path = new Line(
       new BufferGeometry(),
-      new LineBasicMaterial({ color, transparent: true, opacity: 0.75 }),
+      new LineBasicMaterial({ color, transparent: true, opacity: 0.9 }),
     )
     this.path.name = `sat-${key}-path`
-    this.path.frustumCulled = false
+    this.path.visible = false
+
+    // Lighter tint + dashes: clearly "derived", not data.
+    const tint = color.clone().lerp(new Color(0xffffff), 0.45)
+    this.orbit = new LineLoop(
+      new BufferGeometry(),
+      new LineDashedMaterial({
+        color: tint,
+        dashSize: 220,
+        gapSize: 160,
+        transparent: true,
+        opacity: 0.6,
+      }),
+    )
+    this.orbit.name = `sat-${key}-orbit`
+    this.orbit.visible = false
 
     this.object.name = `sat-${key}`
-    this.object.add(this.path, this.marker)
-    this.object.visible = false
+    this.object.add(this.orbit, this.path, this.marker)
   }
 
-  /** Position the marker (EME2000 km). */
-  setPosition(positionKm: Vector3): void {
+  /** Position the marker (EME2000 km) and show/hide it. */
+  setMarker(positionKm: Vector3, visible: boolean): void {
     this.marker.position.copy(positionKm)
+    this.marker.visible = visible
   }
 
-  /** Replace the path polyline (packed xyz, EME2000 km). */
+  /** Replace the data path polyline (packed xyz, EME2000 km). */
   setPath(xyz: Float32Array): void {
-    this.path.geometry.setAttribute('position', new Float32BufferAttribute(xyz, 3))
-    this.path.visible = xyz.length >= 6
+    setLinePositions(this.path, xyz)
   }
 
-  setVisible(visible: boolean): void {
-    this.object.visible = visible
+  /** Rebuild the osculating orbit through state (r, v), EME2000 km & km/s. */
+  setOrbitFromState(r: Vector3, v: Vector3): void {
+    const n = osculatingOrbitPoints(r, v, this.orbitXyz)
+    if (n === 0) {
+      this.orbit.visible = false
+      return
+    }
+    setLinePositions(this.orbit, this.orbitXyz, n)
+    updateLineDistances(this.orbit, n)
+  }
+
+  hide(): void {
+    this.marker.visible = false
+    this.path.visible = false
+    this.orbit.visible = false
   }
 
   dispose(): void {
@@ -89,6 +129,27 @@ export class Satellite {
     mat.map = null
     disposeObject(this.object)
   }
+}
+
+/** Dash distances for a closed loop, reusing the attribute (cf. computeLineDistances). */
+function updateLineDistances(line: Line, count: number): void {
+  const geometry = line.geometry
+  const pos = geometry.getAttribute('position')
+  let attr = geometry.getAttribute('lineDistance') as BufferAttribute | undefined
+  if (!attr || attr.count < pos.count) {
+    attr = new BufferAttribute(new Float32Array(pos.count), 1)
+    attr.setUsage(DynamicDrawUsage)
+    geometry.setAttribute('lineDistance', attr)
+  }
+  const d = attr.array as Float32Array
+  d[0] = 0
+  for (let i = 1; i < count; i++) {
+    const dx = pos.getX(i) - pos.getX(i - 1)
+    const dy = pos.getY(i) - pos.getY(i - 1)
+    const dz = pos.getZ(i) - pos.getZ(i - 1)
+    d[i] = d[i - 1]! + Math.sqrt(dx * dx + dy * dy + dz * dz)
+  }
+  attr.needsUpdate = true
 }
 
 let _disc: Texture | null = null

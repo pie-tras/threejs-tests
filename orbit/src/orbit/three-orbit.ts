@@ -63,6 +63,11 @@ export interface OrbitRendererOptions extends ViewportOptions {
   debug?: boolean
   /** OEM API client; required for `setSatellites`. */
   oemClient?: OemClient
+  /**
+   * Clock polled every animation frame for sub-second, smooth motion (e.g. the app's
+   * SimClock). Without one, time only changes via `setTime`.
+   */
+  timeSource?: TimeSource
   /** Show the performance overlay (Stats + renderer.info) in the view's corners. */
   stats?: boolean
   /** Which pole is "up" on screen. View-only; the world frame stays EME2000. Default 'ecliptic'. */
@@ -76,6 +81,11 @@ export interface OrbitRendererOptions extends ViewportOptions {
  *  - 'equatorial': J2000 pole (EME2000 Z). Earth's spin axis is ~vertical.
  */
 export type CameraUp = 'ecliptic' | 'equatorial'
+
+/** Anything that can report the current simulation time (UTC Unix ms). */
+export interface TimeSource {
+  now(): number
+}
 
 /** A spacecraft to draw from an uploaded OEM. */
 export interface SatelliteSpec {
@@ -93,7 +103,13 @@ interface SatelliteEntry {
   view: Satellite
   /** A load is in flight; when it lands the satellite is re-placed at the latest time. */
   pendingLoad: boolean
+  /** Sim times the data path / osculating orbit were last built for (NaN = never). */
+  pathAt: number
+  orbitAt: number
 }
+
+/** Path and osculating orbit are rebuilt at most this often (sim time); the marker every frame. */
+const SAT_GEOMETRY_REFRESH_MS = 1000
 
 export type EphemerisStatus =
   | { state: 'idle' }
@@ -129,6 +145,9 @@ export class OrbitRenderer {
   readonly moon: Moon
   private readonly satellites = new Map<string, SatelliteEntry>()
   private readonly oemClient: OemClient | undefined
+  private timeSource: TimeSource | null = null
+  /** Last whole second the ephemeris prefetch check ran for. */
+  private prefetchSecond = NaN
   readonly debugOverlay: DebugOverlay
   readonly statsOverlay: StatsOverlay
 
@@ -190,6 +209,17 @@ export class OrbitRenderer {
     // still moving. (Input-driven changes are caught by the 'change' listener.)
     this.unsubscribers.push(this.viewport.onFrame((dt) => this.controls.update(dt)))
 
+    // Poll the time source each frame. A paused clock returns the same time, so
+    // nothing changes and nothing is redrawn; while playing, motion is smooth
+    // (satellites interpolate between API samples on the frontend).
+    this.timeSource = options.timeSource ?? null
+    this.unsubscribers.push(
+      this.viewport.onFrame(() => {
+        const t = this.timeSource?.now()
+        if (t !== undefined && t !== this.timeMs) this.setTime(t)
+      }),
+    )
+
     this.viewport.setView(this.scene, this.camera)
   }
 
@@ -205,11 +235,19 @@ export class OrbitRenderer {
 
     if (eph.evaluate(timeMs, this.ephemerisState)) {
       this.applyEphemeris()
-      eph.load(timeMs).catch(() => {}) // already loaded; just triggers prefetch
+      // Already loaded; this only triggers next-chunk prefetch, so once per second
+      // is plenty even when called every frame.
+      const second = Math.floor(timeMs / 1000)
+      if (second !== this.prefetchSecond) {
+        this.prefetchSecond = second
+        eph.load(timeMs).catch(() => {})
+      }
       return
     }
 
-    if (this.status.state !== 'error') this.setStatus({ state: 'loading' })
+    if (this.status.state !== 'error' && this.status.state !== 'loading') {
+      this.setStatus({ state: 'loading' })
+    }
     eph.load(timeMs).then(
       () => {
         if (this.disposed) return
@@ -224,6 +262,12 @@ export class OrbitRenderer {
         })
       },
     )
+  }
+
+  /** Poll `source` every frame for the current time (null to stop). */
+  setTimeSource(source: TimeSource | null): void {
+    this.timeSource = source
+    if (source) this.setTime(source.now())
   }
 
   /**
@@ -250,6 +294,8 @@ export class OrbitRenderer {
         track: new SatelliteTrack(spec.summary, client),
         view,
         pendingLoad: false,
+        pathAt: NaN,
+        orbitAt: NaN,
       })
     }
     this.updateSatellites()
@@ -318,39 +364,43 @@ export class OrbitRenderer {
 
   private updateSatellite(entry: SatelliteEntry, t: number): void {
     const { track, view } = entry
-    if (!track.covers(t)) {
-      if (view.object.visible) {
-        view.setVisible(false)
-        this.viewport.requestRender()
-      }
-      return
-    }
+    // Outside coverage, show the data and propagated orbit from the nearest data
+    // state (start or end of the OEM) but hide the marker: there is no data for now.
+    const inCoverage = track.covers(t)
+    const tRef = track.clampTime(t)
 
-    // Path spans ± half an orbit around now: one full revolution, centred on the craft.
-    const half = Math.min(
-      (track.periodMs(t) ?? 2 * DEFAULT_PATH_HALF_SPAN_MS) / 2,
-      MAX_PATH_HALF_SPAN_MS,
-    )
-    const path = track.evaluate(t, _satPos) ? track.path(t - half, t + half, t) : null
-    if (path) {
-      view.setPosition(_satPos)
-      view.setPath(path)
-      view.setVisible(true)
+    if (track.evaluate(tRef, _satPos, _satVel)) {
+      view.setMarker(_satPos, inCoverage)
+
+      if (!(Math.abs(tRef - entry.orbitAt) < SAT_GEOMETRY_REFRESH_MS)) {
+        view.setOrbitFromState(_satPos, _satVel)
+        entry.orbitAt = tRef
+      }
+
+      let pathReady = Math.abs(tRef - entry.pathAt) < SAT_GEOMETRY_REFRESH_MS
+      if (!pathReady) {
+        // ± half an orbit around the reference time: one revolution centred on it.
+        const half = pathHalfSpanMs(track, tRef)
+        const path = track.path(tRef - half, tRef + half, tRef)
+        if (path) {
+          view.setPath(path)
+          entry.pathAt = tRef
+          pathReady = true
+        }
+      }
       this.viewport.requestRender()
-      return
+      if (pathReady) return
     }
 
     if (entry.pendingLoad || this.disposed) return
     entry.pendingLoad = true
-    // Load the current chunk first (to learn the period), then the path window.
+    // Load the reference chunk first (to learn the period), then the path window.
     track
-      .load(t, t)
+      .load(tRef, tRef)
       .then(() => {
-        const h = Math.min(
-          (track.periodMs(this.timeMs) ?? 2 * DEFAULT_PATH_HALF_SPAN_MS) / 2,
-          MAX_PATH_HALF_SPAN_MS,
-        )
-        return track.load(this.timeMs - h, this.timeMs + h)
+        const ref = track.clampTime(this.timeMs)
+        const half = pathHalfSpanMs(track, ref)
+        return track.load(ref - half, ref + half)
       })
       .then(
         () => {
@@ -422,6 +472,12 @@ export class OrbitRenderer {
 }
 
 const _satPos = new Vector3()
+const _satVel = new Vector3()
+
+/** Half the orbital period at `t` (capped), or a default when unknown. */
+function pathHalfSpanMs(track: SatelliteTrack, t: number): number {
+  return Math.min((track.periodMs(t) ?? 2 * DEFAULT_PATH_HALF_SPAN_MS) / 2, MAX_PATH_HALF_SPAN_MS)
+}
 
 function sameSpec(entry: SatelliteEntry, spec: SatelliteSpec): boolean {
   const a = entry.track.summary

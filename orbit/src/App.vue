@@ -10,7 +10,8 @@ import { DEBUG_COLORS } from './orbit/three-debug'
 // --- Time -------------------------------------------------------------------
 // The clock lives at app level and is pushed into every view as a plain number.
 // One ephemeris cache is shared by all views (served by ../anise-util via /api).
-const clock = new SimClock()
+// markRaw: the clock is handed to the renderers, which poll it every frame.
+const clock = markRaw(new SimClock())
 const ephemeris = markRaw(new EphemerisCache(new HttpEphemerisSource('/api')))
 const oemClient = markRaw(new OemClient('/api'))
 
@@ -157,6 +158,10 @@ function goToOem(o: OemSummary) {
 }
 
 const inCoverage = (o: OemSummary) => timeMs.value >= o.startMs && timeMs.value <= o.endMs
+const coverageText = (o: OemSummary) =>
+  inCoverage(o)
+    ? 'In coverage'
+    : `Outside coverage — orbit from data ${timeMs.value < o.startMs ? 'start' : 'end'}`
 
 // --- Layout stress test -------------------------------------------------------
 
@@ -239,6 +244,9 @@ function startDrag(e: PointerEvent) {
             </div>
           </form>
           <p v-if="oemError" class="oem-error">{{ oemError }}</p>
+          <p v-if="oems.length" class="muted oem-key">
+            Solid: OEM data (± ½ orbit) · Dashed: two-body orbit propagated from the current state
+          </p>
           <ul class="oem-list">
             <li v-for="(o, i) in oems" :key="o.key">
               <div class="row">
@@ -251,7 +259,7 @@ function startDrag(e: PointerEvent) {
               </div>
               <div class="row">
                 <span :class="inCoverage(o) ? 'covered' : 'muted'">
-                  {{ inCoverage(o) ? 'In coverage' : 'Outside coverage' }}
+                  {{ coverageText(o) }}
                 </span>
                 <button @click="goToOem(o)">Go to start</button>
                 <button @click="removeOem(o.key)">Remove</button>
@@ -263,7 +271,7 @@ function startDrag(e: PointerEvent) {
         <div class="resizable">
           <OrbitRender
             v-if="mounted"
-            :time="timeMs"
+            :clock="clock"
             :ephemeris="ephemeris"
             :debug="debug"
             :stats="stats"
@@ -279,7 +287,7 @@ function startDrag(e: PointerEvent) {
         <section class="pane">
           <OrbitRender
             v-if="mounted"
-            :time="timeMs"
+            :clock="clock"
             :ephemeris="ephemeris"
             :debug="debug"
             :stats="stats"
@@ -294,7 +302,7 @@ function startDrag(e: PointerEvent) {
           <section class="pane">
             <OrbitRender
               v-if="mounted"
-              :time="timeMs"
+              :clock="clock"
               :ephemeris="ephemeris"
               :debug="debug"
               :stats="stats"
@@ -368,6 +376,10 @@ body,
   height: 10px;
   margin: 0;
   border-radius: 50%;
+}
+.oem-key {
+  font-size: 0.8em;
+  margin: 6px 0 0;
 }
 .oem-error {
   color: #ef9a9a;
