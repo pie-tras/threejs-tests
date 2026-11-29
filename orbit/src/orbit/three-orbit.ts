@@ -4,6 +4,23 @@ import { Earth } from './three-earth'
 import { EARTH_RADIUS_KM } from './three-util'
 import { Viewport, type ViewportOptions } from './three-viewport'
 
+/**
+ * Camera interaction tuning, kept in one place.
+ *  - dampingFactor: fraction of remaining motion applied per frame. Higher = stops
+ *    sooner (snappier); 0.05 is three's default "floaty" feel.
+ *  - zoomSpeed: OrbitControls zoom isn't damped, so this sets how far each wheel
+ *    notch / pinch moves. 1.0 = 5% of distance per notch.
+ */
+const CONTROL_SETTINGS = {
+  enableDamping: true,
+  dampingFactor: 0.2,
+  rotateSpeed: 0.9,
+  zoomSpeed: 1.6,
+  enablePan: false,
+  minDistance: EARTH_RADIUS_KM * 1.1,
+  maxDistance: EARTH_RADIUS_KM * 60,
+} satisfies Partial<OrbitControls>
+
 export interface OrbitRendererOptions extends ViewportOptions {
   /** Base URL for texture assets, e.g. `${import.meta.env.BASE_URL}textures/`. */
   textureBaseUrl: string
@@ -41,13 +58,7 @@ export class OrbitRenderer {
     this.camera.lookAt(0, 0, 0)
 
     this.controls = new OrbitControls(this.camera, renderer.domElement)
-    this.controls.enableDamping = true
-    this.controls.dampingFactor = 0.08
-    this.controls.enablePan = false
-    this.controls.minDistance = EARTH_RADIUS_KM * 1.1
-    this.controls.maxDistance = EARTH_RADIUS_KM * 60
-    this.controls.zoomSpeed = 0.8
-    this.controls.rotateSpeed = 0.6
+    Object.assign(this.controls, CONTROL_SETTINGS)
 
     this.earth = new Earth({
       dayTextureUrl: joinUrl(options.textureBaseUrl, 'day3600x1800.jpg'),
