@@ -1,11 +1,12 @@
 //! Mock of the ANISE-backed API the renderer will consume in the real app.
 //!
 //! Serves sampled Sun/Moon positions and Earth/Moon orientation from real JPL data
-//! (DE440s, earth_latest_high_prec.bpc, moon_pa_de440 + moon_fk via `MetaAlmanac::latest()`).
+//! (DE440s, earth_latest_high_prec.bpc, moon_pa_de440 + moon_fk via `MetaAlmanac::latest()`),
+//! and spacecraft states from uploaded CCSDS OEMs.
 //!
 //! Conventions (shared with the three.js renderer — see orbit/src/orbit/ephemeris.ts):
-//!   - Render frame: EME2000 (J2000 equatorial), Earth-centred, km. OEM states in
-//!     EME2000 can be drawn as-is.
+//!   - Render frame: EME2000 (J2000 equatorial), Earth-centred, km. Uploaded OEMs are
+//!     transformed to it, so all positions are directly drawable.
 //!   - Times are UTC as Unix milliseconds (hifitime handles UTC→TDB incl. leap seconds).
 //!   - `sunPositionKm`: apparent Sun position seen from Earth's centre (LT+S), EME2000 —
 //!     the direction sunlight arrives from, used for lighting.
@@ -15,154 +16,38 @@
 //!     to EME2000 (v_eme = R · v_body). Earth: ITRF93. Moon: MOON_ME (mean Earth /
 //!     polar axis — the frame lunar maps use). IAU_* models are fallbacks only.
 //!
+//! Endpoints:
+//!   GET    /health
+//!   GET    /ephemeris?start=<unixMs>&end=<unixMs>&step=<s>
+//!   GET    /oem                                   list uploaded OEMs
+//!   POST   /oem/<key>          (body: OEM text)   parse + store (replaces existing)
+//!   GET    /oem/<key>                             summary
+//!   DELETE /oem/<key>
+//!   GET    /oem/<key>/states?start&end&step       interpolated states (default step 30 s)
+//!
 //! Usage:
 //!   cargo run --release -- serve [port]   # default 8787
 //!   cargo run --release -- check          # validate frame conventions
 
-use std::collections::HashMap;
+mod check;
+mod ephemeris;
+mod oem;
 
-use anise::constants::frames::{
-    EARTH_ITRF93, EARTH_J2000, IAU_EARTH_FRAME, IAU_MOON_FRAME, MOON_J2000,
-    MOON_ME_DE440_ME421_FRAME, SUN_J2000,
-};
-use anise::math::rotation::DCM;
-use anise::prelude::*;
-use serde_json::json;
-use tiny_http::{Header, Method, Response, Server};
+use std::collections::HashMap;
+use std::io::Read;
+
+use serde_json::{Value, json};
+use tiny_http::{Header, Method, Request, Response, Server};
+
+use ephemeris::{MAX_SAMPLES, SolarSystem};
+use oem::{MAX_OEM_BYTES, OemStore};
 
 const DEFAULT_PORT: u16 = 8787;
-const MAX_SAMPLES: usize = 20_000;
-
-/// A body-fixed frame with a lower-precision fallback for epochs outside the
-/// high-precision kernel's coverage.
-struct BodyFrame {
-    primary: (Frame, &'static str),
-    fallback: (Frame, &'static str),
-}
-
-const EARTH_BODY: BodyFrame = BodyFrame {
-    primary: (EARTH_ITRF93, "ITRF93"),
-    fallback: (IAU_EARTH_FRAME, "IAU_EARTH"),
-};
-
-/// Moon Mean Earth/polar axis frame realized from the DE440 principal-axes BPC via
-/// moon_fk_de440 (the generic MOON_ME id 31001 isn't defined by those kernels).
-const MOON_BODY: BodyFrame = BodyFrame {
-    primary: (MOON_ME_DE440_ME421_FRAME, "MOON_ME"),
-    fallback: (IAU_MOON_FRAME, "IAU_MOON"),
-};
-
-struct Ephemeris {
-    almanac: Almanac,
-}
-
-impl Ephemeris {
-    fn load() -> Result<Self, String> {
-        eprintln!("Loading ANISE almanac (downloads/caches JPL kernels on first run)...");
-        let almanac = MetaAlmanac::latest().map_err(|e| format!("failed to load almanac: {e}"))?;
-        Ok(Self { almanac })
-    }
-
-    /// Position of `target` relative to Earth's centre in EME2000, km.
-    fn position_km(
-        &self,
-        target: Frame,
-        epoch: Epoch,
-        ab_corr: Option<Aberration>,
-    ) -> Result<[f64; 3], String> {
-        let state = self
-            .almanac
-            .translate(target, EARTH_J2000, epoch, ab_corr)
-            .map_err(|e| format!("translation of {target} failed at {epoch}: {e}"))?;
-        let r = state.radius_km;
-        Ok([r.x, r.y, r.z])
-    }
-
-    /// Apparent Sun position relative to Earth's centre in EME2000, km.
-    fn sun_position_km(&self, epoch: Epoch) -> Result<[f64; 3], String> {
-        self.position_km(SUN_J2000, epoch, Aberration::LT_S)
-    }
-
-    /// Geometric Moon position relative to Earth's centre in EME2000, km.
-    fn moon_position_km(&self, epoch: Epoch) -> Result<[f64; 3], String> {
-        self.position_km(MOON_J2000, epoch, Aberration::NONE)
-    }
-
-    /// Body-fixed → EME2000 rotation, and the name of the model that produced it.
-    fn body_rotation(&self, body: &BodyFrame, epoch: Epoch) -> Result<(DCM, &'static str), String> {
-        if let Ok(dcm) = self.almanac.rotate(body.primary.0, EARTH_J2000, epoch) {
-            return Ok((dcm, body.primary.1));
-        }
-        self.almanac
-            .rotate(body.fallback.0, EARTH_J2000, epoch)
-            .map(|dcm| (dcm, body.fallback.1))
-            .map_err(|e| format!("{} rotation failed at {epoch}: {e}", body.primary.1))
-    }
-
-    fn sample(
-        &self,
-        start_ms: i64,
-        step_ms: i64,
-        count: usize,
-    ) -> Result<serde_json::Value, String> {
-        let mut sun = Vec::with_capacity(count * 3);
-        let mut moon = Vec::with_capacity(count * 3);
-        let mut earth_rot = Vec::with_capacity(count * 9);
-        let mut moon_rot = Vec::with_capacity(count * 9);
-        let mut earth_models = Vec::with_capacity(count);
-        let mut moon_models = Vec::with_capacity(count);
-
-        for i in 0..count {
-            let epoch = Epoch::from_unix_milliseconds((start_ms + i as i64 * step_ms) as f64);
-            sun.extend(self.sun_position_km(epoch)?);
-            moon.extend(self.moon_position_km(epoch)?);
-
-            let (dcm, model) = self.body_rotation(&EARTH_BODY, epoch)?;
-            push_row_major(&mut earth_rot, &dcm);
-            earth_models.push(model);
-
-            let (dcm, model) = self.body_rotation(&MOON_BODY, epoch)?;
-            push_row_major(&mut moon_rot, &dcm);
-            moon_models.push(model);
-        }
-
-        Ok(json!({
-            "frame": "EME2000",
-            "earthFrame": summarize_models(&earth_models),
-            "moonFrame": summarize_models(&moon_models),
-            "startMs": start_ms,
-            "stepMs": step_ms,
-            "count": count,
-            "sunPositionKm": sun,
-            "earthRotation": earth_rot,
-            "moonPositionKm": moon,
-            "moonRotation": moon_rot,
-        }))
-    }
-}
-
-fn push_row_major(out: &mut Vec<f64>, dcm: &DCM) {
-    let m = dcm.rot_mat;
-    for row in 0..3 {
-        for col in 0..3 {
-            out.push(m[(row, col)]);
-        }
-    }
-}
-
-/// The single model name if all samples agree, otherwise "mixed".
-fn summarize_models(models: &[&'static str]) -> &'static str {
-    match models.first() {
-        Some(first) if models.iter().all(|m| m == first) => first,
-        Some(_) => "mixed",
-        None => "",
-    }
-}
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
-        Some("check") => check(),
+        Some("check") => check::run(),
         Some("serve") | None => {
             let port = args
                 .get(1)
@@ -182,23 +67,32 @@ fn main() {
 
 // --- HTTP ---------------------------------------------------------------------
 
-fn serve(port: u16) -> Result<(), String> {
-    let eph = Ephemeris::load()?;
-    let server = Server::http(("127.0.0.1", port)).map_err(|e| e.to_string())?;
-    eprintln!(
-        "Ephemeris API on http://127.0.0.1:{port}/ephemeris?start=<unixMs>&end=<unixMs>&step=<s>"
-    );
+struct App {
+    sys: SolarSystem,
+    oems: OemStore,
+}
 
-    for request in server.incoming_requests() {
-        let (status, body) = if *request.method() != Method::Get {
-            (405, json!({ "error": "method not allowed" }))
-        } else {
-            route(&eph, request.url())
-        };
+type Reply = (u16, Value);
+
+fn serve(port: u16) -> Result<(), String> {
+    let mut app = App {
+        sys: SolarSystem::load()?,
+        oems: OemStore::default(),
+    };
+    let server = Server::http(("127.0.0.1", port)).map_err(|e| e.to_string())?;
+    eprintln!("Ephemeris API on http://127.0.0.1:{port} (see main.rs for endpoints)");
+
+    for mut request in server.incoming_requests() {
+        let (status, body) = handle(&mut app, &mut request);
         let response = Response::from_string(body.to_string())
             .with_status_code(status)
             .with_header(header("Content-Type", "application/json"))
-            .with_header(header("Access-Control-Allow-Origin", "*"));
+            .with_header(header("Access-Control-Allow-Origin", "*"))
+            .with_header(header(
+                "Access-Control-Allow-Methods",
+                "GET, POST, DELETE, OPTIONS",
+            ))
+            .with_header(header("Access-Control-Allow-Headers", "Content-Type"));
         if let Err(e) = request.respond(response) {
             eprintln!("failed to respond: {e}");
         }
@@ -206,38 +100,100 @@ fn serve(port: u16) -> Result<(), String> {
     Ok(())
 }
 
-fn route(eph: &Ephemeris, url: &str) -> (u16, serde_json::Value) {
-    let (path, query) = url.split_once('?').unwrap_or((url, ""));
-    match path {
-        "/health" => (200, json!({ "ok": true })),
-        "/ephemeris" => match ephemeris_request(eph, &parse_query(query)) {
-            Ok(v) => (200, v),
+fn handle(app: &mut App, request: &mut Request) -> Reply {
+    let url = request.url().to_string();
+    let (path, query) = url.split_once('?').unwrap_or((&url, ""));
+    let q = parse_query(query);
+    let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
+    let method = request.method().clone();
+
+    match (&method, segments.as_slice()) {
+        (Method::Options, _) => (204, Value::Null),
+        (Method::Get, ["health"]) => (200, json!({ "ok": true })),
+        (Method::Get, ["ephemeris"]) => reply(ephemeris_request(&app.sys, &q)),
+        (Method::Get, ["oem"]) => (200, app.oems.list()),
+        (Method::Post, ["oem", key]) => match read_body(request) {
+            Ok(text) => match app.oems.insert(key, &text, &app.sys.almanac) {
+                Ok(summary) => (201, summary),
+                Err(e) => (400, json!({ "error": e })),
+            },
             Err(e) => (400, json!({ "error": e })),
         },
+        (Method::Get, ["oem", key]) => match app.oems.summary(key) {
+            Some(s) => (200, s),
+            None => not_found(key),
+        },
+        (Method::Delete, ["oem", key]) => {
+            if app.oems.remove(key) {
+                (200, json!({ "deleted": key }))
+            } else {
+                not_found(key)
+            }
+        }
+        (Method::Get, ["oem", key, "states"]) => {
+            let result = (|| {
+                let start = num(&q, "start", None)?;
+                let end = num(&q, "end", None)?;
+                let step = num(&q, "step", Some(30.0))?;
+                app.oems.states(key, start, end, step, &app.sys.almanac)
+            })();
+            match result {
+                Ok(Some(v)) => (200, v),
+                Ok(None) => not_found(key),
+                Err(e) => (400, json!({ "error": e })),
+            }
+        }
+        (_, ["health" | "ephemeris" | "oem", ..]) => {
+            (405, json!({ "error": "method not allowed" }))
+        }
         _ => (404, json!({ "error": "not found" })),
+    }
+}
+
+fn reply(result: Result<Value, String>) -> Reply {
+    match result {
+        Ok(v) => (200, v),
+        Err(e) => (400, json!({ "error": e })),
+    }
+}
+
+fn not_found(key: &str) -> Reply {
+    (404, json!({ "error": format!("no OEM with key `{key}`") }))
+}
+
+fn read_body(request: &mut Request) -> Result<String, String> {
+    if request.body_length().is_some_and(|n| n > MAX_OEM_BYTES) {
+        return Err(format!("OEM larger than {MAX_OEM_BYTES} bytes"));
+    }
+    let mut text = String::new();
+    request
+        .as_reader()
+        .take(MAX_OEM_BYTES as u64 + 1)
+        .read_to_string(&mut text)
+        .map_err(|e| format!("could not read body as UTF-8 text: {e}"))?;
+    if text.len() > MAX_OEM_BYTES {
+        return Err(format!("OEM larger than {MAX_OEM_BYTES} bytes"));
+    }
+    Ok(text)
+}
+
+/// Numeric query parameter, with an optional default.
+fn num(q: &HashMap<String, String>, key: &str, default: Option<f64>) -> Result<f64, String> {
+    match (q.get(key), default) {
+        (Some(v), _) => v
+            .parse::<f64>()
+            .map_err(|_| format!("`{key}` must be a number")),
+        (None, Some(d)) => Ok(d),
+        (None, None) => Err(format!("missing `{key}`")),
     }
 }
 
 /// GET /ephemeris?start=<unixMs>&end=<unixMs>&step=<seconds>
 /// Samples [start, end] inclusive at `step` (default 60 s).
-fn ephemeris_request(
-    eph: &Ephemeris,
-    q: &HashMap<String, String>,
-) -> Result<serde_json::Value, String> {
-    let num = |k: &str| -> Result<f64, String> {
-        q.get(k)
-            .ok_or_else(|| format!("missing `{k}`"))?
-            .parse::<f64>()
-            .map_err(|_| format!("`{k}` must be a number"))
-    };
-    let start_ms = num("start")? as i64;
-    let end_ms = num("end")? as i64;
-    let step_ms = (q
-        .get("step")
-        .map(|_| num("step"))
-        .transpose()?
-        .unwrap_or(60.0)
-        * 1000.0) as i64;
+fn ephemeris_request(sys: &SolarSystem, q: &HashMap<String, String>) -> Result<Value, String> {
+    let start_ms = num(q, "start", None)? as i64;
+    let end_ms = num(q, "end", None)? as i64;
+    let step_ms = (num(q, "step", Some(60.0))? * 1000.0) as i64;
 
     if step_ms <= 0 {
         return Err("`step` must be positive".into());
@@ -251,7 +207,7 @@ fn ephemeris_request(
             "too many samples ({count} > {MAX_SAMPLES}); increase `step`"
         ));
     }
-    eph.sample(start_ms, step_ms, count)
+    sys.sample(start_ms, step_ms, count)
 }
 
 fn parse_query(query: &str) -> HashMap<String, String> {
@@ -264,115 +220,4 @@ fn parse_query(query: &str) -> HashMap<String, String> {
 
 fn header(name: &str, value: &str) -> Header {
     Header::from_bytes(name.as_bytes(), value.as_bytes()).expect("static header is valid")
-}
-
-// --- Convention check -----------------------------------------------------------
-
-/// v_body = Rᵀ · v_eme for a body-fixed → EME2000 DCM.
-fn to_body(dcm: &DCM, v: [f64; 3]) -> [f64; 3] {
-    let m = dcm.rot_mat;
-    [
-        m[(0, 0)] * v[0] + m[(1, 0)] * v[1] + m[(2, 0)] * v[2],
-        m[(0, 1)] * v[0] + m[(1, 1)] * v[1] + m[(2, 1)] * v[2],
-        m[(0, 2)] * v[0] + m[(1, 2)] * v[1] + m[(2, 2)] * v[2],
-    ]
-}
-
-/// (latitude°, longitude°, norm) of a vector.
-fn lat_lon(v: [f64; 3]) -> (f64, f64, f64) {
-    let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-    (
-        (v[2] / n).asin().to_degrees(),
-        v[1].atan2(v[0]).to_degrees(),
-        n,
-    )
-}
-
-/// Ecliptic longitude (J2000 mean ecliptic) of an EME2000 vector, degrees.
-fn ecliptic_lon(v: [f64; 3]) -> f64 {
-    let eps = (84381.406_f64 / 3600.0).to_radians();
-    let y = v[1] * eps.cos() + v[2] * eps.sin();
-    y.atan2(v[0]).to_degrees()
-}
-
-fn wrap180(deg: f64) -> f64 {
-    (deg + 540.0).rem_euclid(360.0) - 180.0
-}
-
-/// Sanity-checks the frame conventions against known geometry. Each case only
-/// comes out right if rotation directions, vector directions and time scales are
-/// all correct.
-fn check() -> Result<(), String> {
-    let eph = Ephemeris::load()?;
-    let mut ok = true;
-    let mut report = |good: bool, line: String| {
-        ok &= good;
-        println!("{line} {}", if good { "OK" } else { "MISMATCH" });
-    };
-    let epoch = |utc: &str| Epoch::from_gregorian_str(utc).map_err(|e| e.to_string());
-
-    // Sub-solar point. lat ≈ solar declination; lon = -(Greenwich apparent solar
-    // hour angle) = -((UTC hours + EoT hours) - 12) * 15, EoT = equation of time.
-    println!("Sun / Earth orientation:");
-    for (utc, exp_lat, exp_lon) in [
-        ("2024-03-20T03:06:00 UTC", 0.0, 135.4), // March equinox, EoT ≈ -7.5 min
-        ("2024-06-20T12:00:00 UTC", 23.44, 0.4), // June solstice, EoT ≈ -1.5 min
-        ("2026-11-29T12:00:00 UTC", -21.5, -2.9), // EoT ≈ +11.6 min
-    ] {
-        let e = epoch(utc)?;
-        let (dcm, model) = eph.body_rotation(&EARTH_BODY, e)?;
-        let (lat, lon, dist) = lat_lon(to_body(&dcm, eph.sun_position_km(e)?));
-        report(
-            (lat - exp_lat).abs() < 0.5 && (lon - exp_lon).abs() < 1.0,
-            format!(
-                "  {utc} [{model}] sun {:.4} AU, sub-solar lat {lat:7.3}° lon {lon:8.3}° (expected ≈ {exp_lat}°, {exp_lon}°)",
-                dist / 149_597_870.7
-            ),
-        );
-    }
-
-    // Lunar phase: Moon − Sun ecliptic longitude is 180° at full moon, 0° at new moon.
-    println!("Moon position (phase):");
-    for (utc, label, expected) in [
-        ("2024-01-25T17:54:00 UTC", "full moon", 180.0),
-        (
-            "2024-04-08T18:21:00 UTC",
-            "new moon (total solar eclipse)",
-            0.0,
-        ),
-    ] {
-        let e = epoch(utc)?;
-        let moon = eph.moon_position_km(e)?;
-        let elong = wrap180(ecliptic_lon(moon) - ecliptic_lon(eph.sun_position_km(e)?));
-        let (_, _, dist) = lat_lon(moon);
-        let err = wrap180(elong - expected).abs();
-        report(
-            err < 0.3 && (356_000.0..407_000.0).contains(&dist),
-            format!(
-                "  {utc} {label}: Moon−Sun ecliptic lon {elong:8.3}° (expected {expected}°), distance {dist:.0} km"
-            ),
-        );
-    }
-
-    // Tidal locking: in MOON_ME, +X is the mean direction to Earth, so Earth must
-    // sit within the libration limits (~8° lon, ~7° lat) of +X.
-    println!("Moon orientation (near side faces Earth):");
-    for utc in ["2024-01-25T17:54:00 UTC", "2026-11-29T12:00:00 UTC"] {
-        let e = epoch(utc)?;
-        let m = eph.moon_position_km(e)?;
-        let (dcm, model) = eph.body_rotation(&MOON_BODY, e)?;
-        let (lat, lon, _) = lat_lon(to_body(&dcm, [-m[0], -m[1], -m[2]]));
-        report(
-            lat.abs() < 8.0 && lon.abs() < 9.0,
-            format!(
-                "  {utc} [{model}] sub-Earth point lat {lat:6.2}° lon {lon:6.2}° (libration only)"
-            ),
-        );
-    }
-
-    if ok {
-        Ok(())
-    } else {
-        Err("convention check failed".into())
-    }
 }

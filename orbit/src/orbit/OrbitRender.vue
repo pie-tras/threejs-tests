@@ -1,12 +1,24 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, useTemplateRef, watch } from 'vue'
+import { onBeforeUnmount, onMounted, toRaw, useTemplateRef, watch } from 'vue'
 import type { EphemerisCache } from './ephemeris'
-import { OrbitRenderer, type CameraUp, type EphemerisStatus } from './three-orbit'
+import type { OemClient } from './oem-client'
+import {
+  OrbitRenderer,
+  type CameraUp,
+  type EphemerisStatus,
+  type SatelliteSpec,
+  type TimeSource,
+} from './three-orbit'
 
 const props = withDefaults(
   defineProps<{
-    /** Displayed time, UTC Unix ms. */
+    /** Displayed time, UTC Unix ms. Ignored when `clock` is given. */
     time?: number
+    /**
+     * Clock polled every frame for smooth motion (e.g. a markRaw'd SimClock). Takes
+     * precedence over `time`.
+     */
+    clock?: TimeSource
     /** Ephemeris data source; share one instance across views. Pass a markRaw()'d object. */
     ephemeris?: EphemerisCache
     textureBaseUrl?: string
@@ -17,15 +29,22 @@ const props = withDefaults(
     stats?: boolean
     /** Screen-up pole: 'ecliptic' (default) or 'equatorial'. View only. */
     cameraUp?: CameraUp
+    /** OEM API client (markRaw'd); needed for `satellites`. */
+    oemClient?: OemClient
+    /** Spacecraft to draw from uploaded OEMs. */
+    satellites?: SatelliteSpec[]
   }>(),
   {
     time: undefined,
+    clock: undefined,
     ephemeris: undefined,
     textureBaseUrl: `${import.meta.env.BASE_URL}textures/`,
     maxPixelRatio: 2,
     debug: false,
     stats: false,
     cameraUp: 'ecliptic',
+    oemClient: undefined,
+    satellites: () => [],
   },
 )
 
@@ -49,15 +68,24 @@ onMounted(() => {
     debug: props.debug,
     stats: props.stats,
     cameraUp: props.cameraUp,
+    oemClient: props.oemClient,
+    timeSource: props.clock,
   })
-  if (props.time !== undefined) renderer.setTime(props.time)
+  if (props.oemClient) renderer.setSatellites(rawSatellites())
+  if (props.clock) renderer.setTime(props.clock.now())
+  else if (props.time !== undefined) renderer.setTime(props.time)
 })
 
 watch(
   () => props.time,
   (time) => {
-    if (time !== undefined) renderer?.setTime(time)
+    if (time !== undefined && !props.clock) renderer?.setTime(time)
   },
+)
+
+watch(
+  () => props.clock,
+  (clock) => renderer?.setTimeSource(clock ?? null),
 )
 
 watch(
@@ -73,6 +101,19 @@ watch(
 watch(
   () => props.cameraUp,
   (up) => renderer?.setCameraUp(up),
+)
+
+// Plain copies: the renderer keeps these, and must not hold Vue proxies.
+function rawSatellites(): SatelliteSpec[] {
+  return toRaw(props.satellites).map((s) => ({ ...toRaw(s), summary: { ...toRaw(s.summary) } }))
+}
+
+watch(
+  () => props.satellites,
+  () => {
+    if (props.oemClient) renderer?.setSatellites(rawSatellites())
+  },
+  { deep: true },
 )
 
 onBeforeUnmount(() => {

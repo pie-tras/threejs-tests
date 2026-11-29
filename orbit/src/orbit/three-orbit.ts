@@ -1,9 +1,13 @@
-import { AmbientLight, Color, PerspectiveCamera, Scene } from 'three'
+import { AmbientLight, Color, PerspectiveCamera, Scene, Vector3 } from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { createEphemerisState, type EphemerisCache } from './ephemeris'
+import type { OemClient, OemSummary } from './oem-client'
+import { propagateKepler } from './orbit-math'
+import { SatelliteTrack } from './satellite-track'
 import { DebugOverlay, EARTH_ARC_HALF_SPAN_MS } from './three-debug'
 import { Earth } from './three-earth'
 import { Moon } from './three-moon'
+import { Satellite } from './three-satellite'
 import { Sun } from './three-sun'
 import { StatsOverlay } from './three-stats'
 import { EARTH_RADIUS_KM, ECLIPTIC_POLE, J2000_POLE } from './three-util'
@@ -58,6 +62,13 @@ export interface OrbitRendererOptions extends ViewportOptions {
   onEphemerisStatus?: (status: EphemerisStatus) => void
   /** Show the frame-debug overlay (axes, equator/ecliptic, Sun line). */
   debug?: boolean
+  /** OEM API client; required for `setSatellites`. */
+  oemClient?: OemClient
+  /**
+   * Clock polled every animation frame for sub-second, smooth motion (e.g. the app's
+   * SimClock). Without one, time only changes via `setTime`.
+   */
+  timeSource?: TimeSource
   /** Show the performance overlay (Stats + renderer.info) in the view's corners. */
   stats?: boolean
   /** Which pole is "up" on screen. View-only; the world frame stays EME2000. Default 'ecliptic'. */
@@ -71,6 +82,35 @@ export interface OrbitRendererOptions extends ViewportOptions {
  *  - 'equatorial': J2000 pole (EME2000 Z). Earth's spin axis is ~vertical.
  */
 export type CameraUp = 'ecliptic' | 'equatorial'
+
+/** Anything that can report the current simulation time (UTC Unix ms). */
+export interface TimeSource {
+  now(): number
+}
+
+/** A spacecraft to draw from an uploaded OEM. */
+export interface SatelliteSpec {
+  summary: OemSummary
+  color: number | string
+}
+
+/** Path half-span when the period can't be estimated (unbound / not yet loaded). */
+const DEFAULT_PATH_HALF_SPAN_MS = 50 * 60_000
+/** Cap for high orbits (GEO's period is ~24 h). */
+const MAX_PATH_HALF_SPAN_MS = 12 * 3_600_000
+
+interface SatelliteEntry {
+  track: SatelliteTrack
+  view: Satellite
+  /** A load is in flight; when it lands the satellite is re-placed at the latest time. */
+  pendingLoad: boolean
+  /** Sim times the data path / osculating orbit were last built for (NaN = never). */
+  pathAt: number
+  orbitAt: number
+}
+
+/** Path and osculating orbit are rebuilt at most this often (sim time); the marker every frame. */
+const SAT_GEOMETRY_REFRESH_MS = 1000
 
 export type EphemerisStatus =
   | { state: 'idle' }
@@ -104,6 +144,11 @@ export class OrbitRenderer {
   readonly earth: Earth
   readonly sun: Sun
   readonly moon: Moon
+  private readonly satellites = new Map<string, SatelliteEntry>()
+  private readonly oemClient: OemClient | undefined
+  private timeSource: TimeSource | null = null
+  /** Last whole second the ephemeris prefetch check ran for. */
+  private prefetchSecond = NaN
   readonly debugOverlay: DebugOverlay
   readonly statsOverlay: StatsOverlay
 
@@ -156,12 +201,25 @@ export class OrbitRenderer {
     this.ephemeris = options.ephemeris
     this.onEphemerisStatus = options.onEphemerisStatus
 
+    this.oemClient = options.oemClient
+
     this.statsOverlay = new StatsOverlay(this.viewport, container)
     this.statsOverlay.setVisible(options.stats ?? false)
 
     // Damping glides happen only here: update() returns true while the camera is
     // still moving. (Input-driven changes are caught by the 'change' listener.)
     this.unsubscribers.push(this.viewport.onFrame((dt) => this.controls.update(dt)))
+
+    // Poll the time source each frame. A paused clock returns the same time, so
+    // nothing changes and nothing is redrawn; while playing, motion is smooth
+    // (satellites interpolate between API samples on the frontend).
+    this.timeSource = options.timeSource ?? null
+    this.unsubscribers.push(
+      this.viewport.onFrame(() => {
+        const t = this.timeSource?.now()
+        if (t !== undefined && t !== this.timeMs) this.setTime(t)
+      }),
+    )
 
     this.viewport.setView(this.scene, this.camera)
   }
@@ -172,16 +230,25 @@ export class OrbitRenderer {
    */
   setTime(timeMs: number): void {
     this.timeMs = timeMs
+    this.updateSatellites()
     const eph = this.ephemeris
     if (!eph || this.disposed) return
 
     if (eph.evaluate(timeMs, this.ephemerisState)) {
       this.applyEphemeris()
-      eph.load(timeMs).catch(() => {}) // already loaded; just triggers prefetch
+      // Already loaded; this only triggers next-chunk prefetch, so once per second
+      // is plenty even when called every frame.
+      const second = Math.floor(timeMs / 1000)
+      if (second !== this.prefetchSecond) {
+        this.prefetchSecond = second
+        eph.load(timeMs).catch(() => {})
+      }
       return
     }
 
-    if (this.status.state !== 'error') this.setStatus({ state: 'loading' })
+    if (this.status.state !== 'error' && this.status.state !== 'loading') {
+      this.setStatus({ state: 'loading' })
+    }
     eph.load(timeMs).then(
       () => {
         if (this.disposed) return
@@ -196,6 +263,44 @@ export class OrbitRenderer {
         })
       },
     )
+  }
+
+  /** Poll `source` every frame for the current time (null to stop). */
+  setTimeSource(source: TimeSource | null): void {
+    this.timeSource = source
+    if (source) this.setTime(source.now())
+  }
+
+  /**
+   * Set the spacecraft to draw (diffed by OEM key; a changed coverage or colour
+   * rebuilds that satellite).
+   */
+  setSatellites(specs: readonly SatelliteSpec[]): void {
+    const client = this.oemClient
+    if (!client) throw new Error('OrbitRenderer: setSatellites needs the oemClient option')
+    const wanted = new Map(specs.map((s) => [s.summary.key, s]))
+
+    for (const [key, entry] of this.satellites) {
+      const spec = wanted.get(key)
+      if (!spec || !sameSpec(entry, spec)) {
+        entry.view.dispose()
+        this.satellites.delete(key)
+      }
+    }
+    for (const [key, spec] of wanted) {
+      if (this.satellites.has(key)) continue
+      const view = new Satellite(key, { color: spec.color })
+      this.scene.add(view.object)
+      this.satellites.set(key, {
+        track: new SatelliteTrack(spec.summary, client),
+        view,
+        pendingLoad: false,
+        pathAt: NaN,
+        orbitAt: NaN,
+      })
+    }
+    this.updateSatellites()
+    this.viewport.requestRender()
   }
 
   /** Change which pole is screen-up. Keeps the camera's position and target. */
@@ -229,6 +334,8 @@ export class OrbitRenderer {
     this.earth.dispose()
     this.sun.dispose()
     this.moon.dispose()
+    this.satellites.forEach((s) => s.view.dispose())
+    this.satellites.clear()
     this.debugOverlay.dispose()
     this.statsOverlay.dispose()
     this.viewport.dispose()
@@ -247,6 +354,75 @@ export class OrbitRenderer {
     if (st.state !== 'ready' || st.earthFrame !== s.earthFrame || st.moonFrame !== s.moonFrame) {
       this.setStatus({ state: 'ready', earthFrame: s.earthFrame, moonFrame: s.moonFrame })
     }
+  }
+
+  /** Place every satellite at the current time, loading states as needed. */
+  private updateSatellites(): void {
+    const t = this.timeMs
+    if (!Number.isFinite(t)) return
+    for (const entry of this.satellites.values()) this.updateSatellite(entry, t)
+  }
+
+  private updateSatellite(entry: SatelliteEntry, t: number): void {
+    const { track, view } = entry
+    // Outside coverage everything hangs off the nearest data state (start or end of
+    // the OEM): the data path and osculating orbit around it, and an *estimated*
+    // marker extrapolated along that two-body orbit to the current time (forward
+    // past the end, backward before the start).
+    const inCoverage = track.covers(t)
+    const tRef = track.clampTime(t)
+
+    if (track.evaluate(tRef, _satPos, _satVel)) {
+      if (inCoverage) {
+        view.setMarker(_satPos, 'data')
+      } else if (propagateKepler(_satPos, _satVel, (t - tRef) / 1000, _estPos)) {
+        view.setMarker(_estPos, 'estimated')
+      } else {
+        view.hide() // unbound orbit: nothing sensible to extrapolate
+      }
+
+      if (!(Math.abs(tRef - entry.orbitAt) < SAT_GEOMETRY_REFRESH_MS)) {
+        view.setOrbitFromState(_satPos, _satVel)
+        entry.orbitAt = tRef
+      }
+
+      let pathReady = Math.abs(tRef - entry.pathAt) < SAT_GEOMETRY_REFRESH_MS
+      if (!pathReady) {
+        // ± half an orbit around the reference time: one revolution centred on it.
+        const half = pathHalfSpanMs(track, tRef)
+        const path = track.path(tRef - half, tRef + half, tRef)
+        if (path) {
+          view.setPath(path)
+          entry.pathAt = tRef
+          pathReady = true
+        }
+      }
+      this.viewport.requestRender()
+      if (pathReady) return
+    }
+
+    if (entry.pendingLoad || this.disposed) return
+    entry.pendingLoad = true
+    // Load the reference chunk first (to learn the period), then the path window.
+    track
+      .load(tRef, tRef)
+      .then(() => {
+        const ref = track.clampTime(this.timeMs)
+        const half = pathHalfSpanMs(track, ref)
+        return track.load(ref - half, ref + half)
+      })
+      .then(
+        () => {
+          entry.pendingLoad = false
+          if (!this.disposed && this.satellites.get(track.key) === entry) {
+            this.updateSatellite(entry, this.timeMs)
+          }
+        },
+        (err: unknown) => {
+          entry.pendingLoad = false
+          console.warn(`[OrbitRenderer] failed to load states for OEM ${track.key}`, err)
+        },
+      )
   }
 
   /** Keep the Moon orbit / Earth arc current. Only fetches while debug is shown. */
@@ -302,6 +478,26 @@ export class OrbitRenderer {
     this.status = status
     this.onEphemerisStatus?.(status)
   }
+}
+
+const _satPos = new Vector3()
+const _satVel = new Vector3()
+const _estPos = new Vector3()
+
+/** Half the orbital period at `t` (capped), or a default when unknown. */
+function pathHalfSpanMs(track: SatelliteTrack, t: number): number {
+  return Math.min((track.periodMs(t) ?? 2 * DEFAULT_PATH_HALF_SPAN_MS) / 2, MAX_PATH_HALF_SPAN_MS)
+}
+
+function sameSpec(entry: SatelliteEntry, spec: SatelliteSpec): boolean {
+  const a = entry.track.summary
+  const b = spec.summary
+  return (
+    a.startMs === b.startMs &&
+    a.endMs === b.endMs &&
+    a.stateCount === b.stateCount &&
+    entry.view.color === String(spec.color)
+  )
 }
 
 function upVector(up: CameraUp) {
