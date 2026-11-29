@@ -14,6 +14,14 @@ cd ../anise-util && cargo run --release -- serve   # http://127.0.0.1:8787
 cargo run --release -- check                       # optional: verify frame conventions
 ```
 
+### OEMs
+
+Upload a CCSDS OEM from the sidebar (or `curl --data-binary @file.oem -X POST
+localhost:8787/oem/<key>`). The API parses it with ANISE, transforms it to EME2000
+and keeps it **in memory** under `<key>` (lost on restart — production will persist
+them). Views then fetch interpolated states (`GET /oem/<key>/states`) in chunks and
+draw each spacecraft with its path over ± half an orbit, within the OEM's coverage.
+
 On first run ANISE downloads the kernels from `naif.jpl.nasa.gov` and
 `public-data.nyxspace.com` and caches them locally.
 

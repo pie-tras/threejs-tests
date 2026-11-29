@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { markRaw, onBeforeUnmount, ref } from 'vue'
+import { computed, markRaw, onBeforeUnmount, onMounted, ref } from 'vue'
 import OrbitRender from './orbit/OrbitRender.vue'
 import { EphemerisCache, HttpEphemerisSource } from './orbit/ephemeris'
 import { SimClock } from './orbit/sim-clock'
-import type { CameraUp, EphemerisStatus } from './orbit/three-orbit'
+import { OemClient, sanitizeOemKey, type OemSummary } from './orbit/oem-client'
+import type { CameraUp, EphemerisStatus, SatelliteSpec } from './orbit/three-orbit'
 import { DEBUG_COLORS } from './orbit/three-debug'
 
 // --- Time -------------------------------------------------------------------
@@ -11,6 +12,7 @@ import { DEBUG_COLORS } from './orbit/three-debug'
 // One ephemeris cache is shared by all views (served by ../anise-util via /api).
 const clock = new SimClock()
 const ephemeris = markRaw(new EphemerisCache(new HttpEphemerisSource('/api')))
+const oemClient = markRaw(new OemClient('/api'))
 
 const timeMs = ref(clock.nowSecond())
 const live = ref(true)
@@ -94,6 +96,68 @@ function statusText(s: EphemerisStatus): string {
   }
 }
 
+// --- OEMs ---------------------------------------------------------------------
+// Uploaded to the API (held in memory there under a key), then drawn by every view.
+const SAT_COLORS = ['#ff5252', '#40c4ff', '#69f0ae', '#ffd740', '#e040fb', '#ff9100']
+
+const oems = ref<OemSummary[]>([])
+const oemFile = ref<File | null>(null)
+const oemKey = ref('')
+const oemBusy = ref(false)
+const oemError = ref('')
+
+const satellites = computed<SatelliteSpec[]>(() =>
+  oems.value.map((summary, i) => ({ summary, color: SAT_COLORS[i % SAT_COLORS.length]! })),
+)
+
+async function refreshOems() {
+  try {
+    oems.value = await oemClient.list()
+    oemError.value = ''
+  } catch (e) {
+    oemError.value = `Could not list OEMs: ${e instanceof Error ? e.message : e}`
+  }
+}
+onMounted(refreshOems)
+
+function onOemFile(e: Event) {
+  const file = (e.target as HTMLInputElement).files?.[0] ?? null
+  oemFile.value = file
+  if (file && !oemKey.value) oemKey.value = sanitizeOemKey(file.name)
+}
+
+async function uploadOem() {
+  if (!oemFile.value) return
+  oemBusy.value = true
+  try {
+    const key = sanitizeOemKey(oemKey.value || oemFile.value.name)
+    await oemClient.upload(key, await oemFile.value.text())
+    oemKey.value = ''
+    oemError.value = ''
+    await refreshOems()
+  } catch (e) {
+    oemError.value = `Upload failed: ${e instanceof Error ? e.message : e}`
+  } finally {
+    oemBusy.value = false
+  }
+}
+
+async function removeOem(key: string) {
+  try {
+    await oemClient.remove(key)
+  } catch (e) {
+    oemError.value = `Remove failed: ${e instanceof Error ? e.message : e}`
+  }
+  await refreshOems()
+}
+
+function goToOem(o: OemSummary) {
+  clock.set(o.startMs)
+  syncControls()
+}
+
+const inCoverage = (o: OemSummary) => timeMs.value >= o.startMs && timeMs.value <= o.endMs
+
 // --- Layout stress test -------------------------------------------------------
 
 // Test harness: every control here changes the renderer's container size in a
@@ -163,7 +227,38 @@ function startDrag(e: PointerEvent) {
 
     <div class="body">
       <aside :class="{ open: sidebarOpen }">
-        <p>Sidebar</p>
+        <section class="oem-panel">
+          <h3>OEMs</h3>
+          <form @submit.prevent="uploadOem">
+            <input type="file" accept=".oem,.txt" @change="onOemFile" />
+            <div class="row">
+              <input v-model="oemKey" placeholder="key (from filename)" aria-label="OEM key" />
+              <button type="submit" :disabled="!oemFile || oemBusy">
+                {{ oemBusy ? 'Uploading…' : 'Upload' }}
+              </button>
+            </div>
+          </form>
+          <p v-if="oemError" class="oem-error">{{ oemError }}</p>
+          <ul class="oem-list">
+            <li v-for="(o, i) in oems" :key="o.key">
+              <div class="row">
+                <span class="swatch" :style="{ background: SAT_COLORS[i % SAT_COLORS.length] }" />
+                <strong>{{ o.key }}</strong>
+                <span class="muted">{{ o.objectName ?? '' }} {{ o.objectId }}</span>
+              </div>
+              <div class="muted">
+                {{ formatUtc(o.startMs) }} → {{ formatUtc(o.endMs) }} · {{ o.stateCount }} states
+              </div>
+              <div class="row">
+                <span :class="inCoverage(o) ? 'covered' : 'muted'">
+                  {{ inCoverage(o) ? 'In coverage' : 'Outside coverage' }}
+                </span>
+                <button @click="goToOem(o)">Go to start</button>
+                <button @click="removeOem(o.key)">Remove</button>
+              </div>
+            </li>
+          </ul>
+        </section>
         <p>Drag the bottom-right corner of the box below to resize it.</p>
         <div class="resizable">
           <OrbitRender
@@ -173,6 +268,8 @@ function startDrag(e: PointerEvent) {
             :debug="debug"
             :stats="stats"
             :camera-up="cameraUp"
+            :oem-client="oemClient"
+            :satellites="satellites"
             @ephemeris-status="ephemerisStatus = $event"
           />
         </div>
@@ -187,6 +284,8 @@ function startDrag(e: PointerEvent) {
             :debug="debug"
             :stats="stats"
             :camera-up="cameraUp"
+            :oem-client="oemClient"
+            :satellites="satellites"
             @ephemeris-status="ephemerisStatus = $event"
           />
         </section>
@@ -200,6 +299,8 @@ function startDrag(e: PointerEvent) {
               :debug="debug"
               :stats="stats"
               :camera-up="cameraUp"
+              :oem-client="oemClient"
+              :satellites="satellites"
               @ephemeris-status="ephemerisStatus = $event"
             />
           </section>
@@ -226,6 +327,52 @@ body,
   display: flex;
   flex-direction: column;
   height: 100%;
+}
+.oem-panel h3 {
+  margin: 0 0 6px;
+  font-size: 1em;
+}
+.oem-panel form,
+.oem-list li {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.oem-panel .row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.oem-panel input:not([type='file']) {
+  flex: 1;
+  min-width: 0;
+}
+.oem-list {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 0.85em;
+}
+.muted {
+  color: #9a9a9a;
+}
+.covered {
+  color: #69f0ae;
+}
+.oem-list .swatch {
+  width: 10px;
+  height: 10px;
+  margin: 0;
+  border-radius: 50%;
+}
+.oem-error {
+  color: #ef9a9a;
+  font-size: 0.85em;
+  margin: 4px 0 0;
 }
 .legend {
   display: flex;
@@ -292,7 +439,9 @@ header {
 }
 aside {
   width: 0;
-  overflow: hidden;
+  /* x hidden for the width animation; y scrolls when the OEM list grows */
+  overflow-x: hidden;
+  overflow-y: auto;
   transition: width 300ms ease;
   border-right: 1px solid #333;
   flex-shrink: 0;

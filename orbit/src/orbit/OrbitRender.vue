@@ -1,7 +1,13 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, useTemplateRef, watch } from 'vue'
+import { onBeforeUnmount, onMounted, toRaw, useTemplateRef, watch } from 'vue'
 import type { EphemerisCache } from './ephemeris'
-import { OrbitRenderer, type CameraUp, type EphemerisStatus } from './three-orbit'
+import type { OemClient } from './oem-client'
+import {
+  OrbitRenderer,
+  type CameraUp,
+  type EphemerisStatus,
+  type SatelliteSpec,
+} from './three-orbit'
 
 const props = withDefaults(
   defineProps<{
@@ -17,6 +23,10 @@ const props = withDefaults(
     stats?: boolean
     /** Screen-up pole: 'ecliptic' (default) or 'equatorial'. View only. */
     cameraUp?: CameraUp
+    /** OEM API client (markRaw'd); needed for `satellites`. */
+    oemClient?: OemClient
+    /** Spacecraft to draw from uploaded OEMs. */
+    satellites?: SatelliteSpec[]
   }>(),
   {
     time: undefined,
@@ -26,6 +36,8 @@ const props = withDefaults(
     debug: false,
     stats: false,
     cameraUp: 'ecliptic',
+    oemClient: undefined,
+    satellites: () => [],
   },
 )
 
@@ -49,7 +61,9 @@ onMounted(() => {
     debug: props.debug,
     stats: props.stats,
     cameraUp: props.cameraUp,
+    oemClient: props.oemClient,
   })
+  if (props.oemClient) renderer.setSatellites(rawSatellites())
   if (props.time !== undefined) renderer.setTime(props.time)
 })
 
@@ -73,6 +87,19 @@ watch(
 watch(
   () => props.cameraUp,
   (up) => renderer?.setCameraUp(up),
+)
+
+// Plain copies: the renderer keeps these, and must not hold Vue proxies.
+function rawSatellites(): SatelliteSpec[] {
+  return toRaw(props.satellites).map((s) => ({ ...toRaw(s), summary: { ...toRaw(s.summary) } }))
+}
+
+watch(
+  () => props.satellites,
+  () => {
+    if (props.oemClient) renderer?.setSatellites(rawSatellites())
+  },
+  { deep: true },
 )
 
 onBeforeUnmount(() => {

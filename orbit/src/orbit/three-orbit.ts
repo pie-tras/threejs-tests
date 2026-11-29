@@ -1,9 +1,12 @@
-import { AmbientLight, Color, PerspectiveCamera, Scene } from 'three'
+import { AmbientLight, Color, PerspectiveCamera, Scene, Vector3 } from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { createEphemerisState, type EphemerisCache } from './ephemeris'
+import type { OemClient, OemSummary } from './oem-client'
+import { SatelliteTrack } from './satellite-track'
 import { DebugOverlay, EARTH_ARC_HALF_SPAN_MS } from './three-debug'
 import { Earth } from './three-earth'
 import { Moon } from './three-moon'
+import { Satellite } from './three-satellite'
 import { Sun } from './three-sun'
 import { StatsOverlay } from './three-stats'
 import { EARTH_RADIUS_KM, ECLIPTIC_POLE, J2000_POLE } from './three-util'
@@ -58,6 +61,8 @@ export interface OrbitRendererOptions extends ViewportOptions {
   onEphemerisStatus?: (status: EphemerisStatus) => void
   /** Show the frame-debug overlay (axes, equator/ecliptic, Sun line). */
   debug?: boolean
+  /** OEM API client; required for `setSatellites`. */
+  oemClient?: OemClient
   /** Show the performance overlay (Stats + renderer.info) in the view's corners. */
   stats?: boolean
   /** Which pole is "up" on screen. View-only; the world frame stays EME2000. Default 'ecliptic'. */
@@ -71,6 +76,24 @@ export interface OrbitRendererOptions extends ViewportOptions {
  *  - 'equatorial': J2000 pole (EME2000 Z). Earth's spin axis is ~vertical.
  */
 export type CameraUp = 'ecliptic' | 'equatorial'
+
+/** A spacecraft to draw from an uploaded OEM. */
+export interface SatelliteSpec {
+  summary: OemSummary
+  color: number | string
+}
+
+/** Path half-span when the period can't be estimated (unbound / not yet loaded). */
+const DEFAULT_PATH_HALF_SPAN_MS = 50 * 60_000
+/** Cap for high orbits (GEO's period is ~24 h). */
+const MAX_PATH_HALF_SPAN_MS = 12 * 3_600_000
+
+interface SatelliteEntry {
+  track: SatelliteTrack
+  view: Satellite
+  /** A load is in flight; when it lands the satellite is re-placed at the latest time. */
+  pendingLoad: boolean
+}
 
 export type EphemerisStatus =
   | { state: 'idle' }
@@ -104,6 +127,8 @@ export class OrbitRenderer {
   readonly earth: Earth
   readonly sun: Sun
   readonly moon: Moon
+  private readonly satellites = new Map<string, SatelliteEntry>()
+  private readonly oemClient: OemClient | undefined
   readonly debugOverlay: DebugOverlay
   readonly statsOverlay: StatsOverlay
 
@@ -156,6 +181,8 @@ export class OrbitRenderer {
     this.ephemeris = options.ephemeris
     this.onEphemerisStatus = options.onEphemerisStatus
 
+    this.oemClient = options.oemClient
+
     this.statsOverlay = new StatsOverlay(this.viewport, container)
     this.statsOverlay.setVisible(options.stats ?? false)
 
@@ -172,6 +199,7 @@ export class OrbitRenderer {
    */
   setTime(timeMs: number): void {
     this.timeMs = timeMs
+    this.updateSatellites()
     const eph = this.ephemeris
     if (!eph || this.disposed) return
 
@@ -196,6 +224,36 @@ export class OrbitRenderer {
         })
       },
     )
+  }
+
+  /**
+   * Set the spacecraft to draw (diffed by OEM key; a changed coverage or colour
+   * rebuilds that satellite).
+   */
+  setSatellites(specs: readonly SatelliteSpec[]): void {
+    const client = this.oemClient
+    if (!client) throw new Error('OrbitRenderer: setSatellites needs the oemClient option')
+    const wanted = new Map(specs.map((s) => [s.summary.key, s]))
+
+    for (const [key, entry] of this.satellites) {
+      const spec = wanted.get(key)
+      if (!spec || !sameSpec(entry, spec)) {
+        entry.view.dispose()
+        this.satellites.delete(key)
+      }
+    }
+    for (const [key, spec] of wanted) {
+      if (this.satellites.has(key)) continue
+      const view = new Satellite(key, { color: spec.color })
+      this.scene.add(view.object)
+      this.satellites.set(key, {
+        track: new SatelliteTrack(spec.summary, client),
+        view,
+        pendingLoad: false,
+      })
+    }
+    this.updateSatellites()
+    this.viewport.requestRender()
   }
 
   /** Change which pole is screen-up. Keeps the camera's position and target. */
@@ -229,6 +287,8 @@ export class OrbitRenderer {
     this.earth.dispose()
     this.sun.dispose()
     this.moon.dispose()
+    this.satellites.forEach((s) => s.view.dispose())
+    this.satellites.clear()
     this.debugOverlay.dispose()
     this.statsOverlay.dispose()
     this.viewport.dispose()
@@ -247,6 +307,63 @@ export class OrbitRenderer {
     if (st.state !== 'ready' || st.earthFrame !== s.earthFrame || st.moonFrame !== s.moonFrame) {
       this.setStatus({ state: 'ready', earthFrame: s.earthFrame, moonFrame: s.moonFrame })
     }
+  }
+
+  /** Place every satellite at the current time, loading states as needed. */
+  private updateSatellites(): void {
+    const t = this.timeMs
+    if (!Number.isFinite(t)) return
+    for (const entry of this.satellites.values()) this.updateSatellite(entry, t)
+  }
+
+  private updateSatellite(entry: SatelliteEntry, t: number): void {
+    const { track, view } = entry
+    if (!track.covers(t)) {
+      if (view.object.visible) {
+        view.setVisible(false)
+        this.viewport.requestRender()
+      }
+      return
+    }
+
+    // Path spans ± half an orbit around now: one full revolution, centred on the craft.
+    const half = Math.min(
+      (track.periodMs(t) ?? 2 * DEFAULT_PATH_HALF_SPAN_MS) / 2,
+      MAX_PATH_HALF_SPAN_MS,
+    )
+    const path = track.evaluate(t, _satPos) ? track.path(t - half, t + half, t) : null
+    if (path) {
+      view.setPosition(_satPos)
+      view.setPath(path)
+      view.setVisible(true)
+      this.viewport.requestRender()
+      return
+    }
+
+    if (entry.pendingLoad || this.disposed) return
+    entry.pendingLoad = true
+    // Load the current chunk first (to learn the period), then the path window.
+    track
+      .load(t, t)
+      .then(() => {
+        const h = Math.min(
+          (track.periodMs(this.timeMs) ?? 2 * DEFAULT_PATH_HALF_SPAN_MS) / 2,
+          MAX_PATH_HALF_SPAN_MS,
+        )
+        return track.load(this.timeMs - h, this.timeMs + h)
+      })
+      .then(
+        () => {
+          entry.pendingLoad = false
+          if (!this.disposed && this.satellites.get(track.key) === entry) {
+            this.updateSatellite(entry, this.timeMs)
+          }
+        },
+        (err: unknown) => {
+          entry.pendingLoad = false
+          console.warn(`[OrbitRenderer] failed to load states for OEM ${track.key}`, err)
+        },
+      )
   }
 
   /** Keep the Moon orbit / Earth arc current. Only fetches while debug is shown. */
@@ -302,6 +419,19 @@ export class OrbitRenderer {
     this.status = status
     this.onEphemerisStatus?.(status)
   }
+}
+
+const _satPos = new Vector3()
+
+function sameSpec(entry: SatelliteEntry, spec: SatelliteSpec): boolean {
+  const a = entry.track.summary
+  const b = spec.summary
+  return (
+    a.startMs === b.startMs &&
+    a.endMs === b.endMs &&
+    a.stateCount === b.stateCount &&
+    entry.view.color === String(spec.color)
+  )
 }
 
 function upVector(up: CameraUp) {
