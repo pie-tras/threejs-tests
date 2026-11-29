@@ -176,6 +176,16 @@ function quaternionsFromRowMajor(r: number[], count: number): Quaternion[] {
   })
 }
 
+/** Coarsely sampled positions over a long span (for drawing paths, not animation). */
+export interface Trajectories {
+  startMs: number
+  stepMs: number
+  count: number
+  /** Packed xyz, EME2000 km, relative to Earth's centre. */
+  sunPositionKm: Float64Array
+  moonPositionKm: Float64Array
+}
+
 export interface EphemerisCacheOptions {
   /** Span of each fetched chunk. Default 1 h. */
   chunkMs?: number
@@ -236,6 +246,28 @@ export class EphemerisCache {
       this.loadChunk(key + this.chunkMs).catch(() => {}) // best effort
     }
     return this.loadChunk(key)
+  }
+
+  /**
+   * One-off, uncached fetch of positions over [centre - halfSpan, centre + halfSpan].
+   * Used for debug paths (Moon orbit, Earth orbit arc), which need far longer spans
+   * than the animation chunks.
+   */
+  async fetchTrajectories(
+    centerMs: number,
+    halfSpanMs: number,
+    stepS: number,
+  ): Promise<Trajectories> {
+    const stepMs = stepS * 1000
+    const startMs = Math.floor((centerMs - halfSpanMs) / stepMs) * stepMs
+    const data = await this.source.fetch(startMs, startMs + 2 * halfSpanMs, stepS)
+    return {
+      startMs: data.startMs,
+      stepMs: data.stepMs,
+      count: data.count,
+      sunPositionKm: Float64Array.from(data.sunPositionKm),
+      moonPositionKm: Float64Array.from(data.moonPositionKm),
+    }
   }
 
   private keyFor(timeMs: number): number {

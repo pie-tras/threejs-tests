@@ -28,6 +28,8 @@ const debugLegend = [
   { color: hex(DEBUG_COLORS.j2000), label: 'J2000 pole (EME2000 Z)' },
   { color: hex(DEBUG_COLORS.ecliptic), label: 'Ecliptic pole + plane (23.44°)' },
   { color: hex(DEBUG_COLORS.sun), label: 'Earth → Sun' },
+  { color: hex(DEBUG_COLORS.moonOrbit), label: 'Moon orbit (±½ month)' },
+  { color: hex(DEBUG_COLORS.earthOrbit), label: 'Earth orbit (±6 h)' },
 ]
 
 const stopTick = clock.onTick((t) => {

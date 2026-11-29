@@ -1,7 +1,7 @@
 import { AmbientLight, Color, PerspectiveCamera, Scene } from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { createEphemerisState, type EphemerisCache } from './ephemeris'
-import { DebugOverlay } from './three-debug'
+import { DebugOverlay, EARTH_ARC_HALF_SPAN_MS } from './three-debug'
 import { Earth } from './three-earth'
 import { Moon } from './three-moon'
 import { Sun } from './three-sun'
@@ -24,6 +24,12 @@ const CAMERA_FAR_KM = 3_000_000
 const SUN_RENDER_DISTANCE_KM = 2_000_000
 /** Far enough to frame the whole lunar orbit in a 45° field of view. */
 const MAX_CAMERA_DISTANCE_KM = EARTH_RADIUS_KM * 160
+
+/** Debug paths: ± half a sidereal month (27.32 d) at 1 h steps; refetch after 1 day. */
+const TRAJECTORY_HALF_SPAN_MS = (27.321661 / 2) * 86_400_000
+const TRAJECTORY_STEP_S = 3600
+const TRAJECTORY_REFETCH_MS = 86_400_000
+const TRAJECTORY_RETRY_MS = 10_000
 
 /**
  * Camera interaction tuning, kept in one place.
@@ -109,6 +115,8 @@ export class OrbitRenderer {
   private timeMs = NaN
   private disposed = false
   private cameraUp: CameraUp
+  private trajectoryPending = false
+  private trajectoryFailedAt = -Infinity
 
   constructor(container: HTMLElement, options: OrbitRendererOptions) {
     this.viewport = new Viewport(container, options)
@@ -210,6 +218,7 @@ export class OrbitRenderer {
 
   setDebug(enabled: boolean): void {
     this.debugOverlay.setVisible(enabled)
+    this.updateDebugPaths()
     this.viewport.requestRender()
   }
 
@@ -232,11 +241,49 @@ export class OrbitRenderer {
     this.debugOverlay.setSunPosition(s.sunPositionKm)
     this.moon.setPosition(s.moonPositionKm)
     this.moon.setOrientation(s.moonOrientation)
+    this.updateDebugPaths()
     this.viewport.requestRender()
     const st = this.status
     if (st.state !== 'ready' || st.earthFrame !== s.earthFrame || st.moonFrame !== s.moonFrame) {
       this.setStatus({ state: 'ready', earthFrame: s.earthFrame, moonFrame: s.moonFrame })
     }
+  }
+
+  /** Keep the Moon orbit / Earth arc current. Only fetches while debug is shown. */
+  private updateDebugPaths(): void {
+    const overlay = this.debugOverlay
+    const s = this.ephemerisState
+    if (!overlay.world.visible || !this.ephemeris || !Number.isFinite(s.timeMs)) return
+
+    overlay.updateEarthArc(s.timeMs, s.sunPositionKm)
+
+    const span = overlay.trajectorySpan
+    const stale =
+      !span ||
+      Math.abs(s.timeMs - (span.startMs + span.endMs) / 2) > TRAJECTORY_REFETCH_MS ||
+      s.timeMs - EARTH_ARC_HALF_SPAN_MS < span.startMs ||
+      s.timeMs + EARTH_ARC_HALF_SPAN_MS > span.endMs
+    if (!stale || this.trajectoryPending) return
+    if (performance.now() - this.trajectoryFailedAt < TRAJECTORY_RETRY_MS) return
+
+    this.trajectoryPending = true
+    this.ephemeris
+      .fetchTrajectories(s.timeMs, TRAJECTORY_HALF_SPAN_MS, TRAJECTORY_STEP_S)
+      .then(
+        (t) => {
+          if (this.disposed) return
+          overlay.setTrajectories(t)
+          overlay.updateEarthArc(this.ephemerisState.timeMs, this.ephemerisState.sunPositionKm)
+          this.viewport.requestRender()
+        },
+        (err: unknown) => {
+          this.trajectoryFailedAt = performance.now()
+          console.warn('[OrbitRenderer] failed to load debug trajectories', err)
+        },
+      )
+      .finally(() => {
+        this.trajectoryPending = false
+      })
   }
 
   private createControls(): OrbitControls {
