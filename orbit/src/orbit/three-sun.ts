@@ -14,7 +14,8 @@ export const SUN_RADIUS_KM = 695_700
 export interface SunOptions {
   /**
    * Distance from the camera at which the Sun sphere is drawn, km. Must be beyond
-   * every other object and inside the camera's far plane. Default 1,000,000.
+   * every other object (incl. the Moon from any camera position) and inside the
+   * camera's far plane. Default 2,000,000.
    */
   renderDistanceKm?: number
   lightIntensity?: number
@@ -45,7 +46,7 @@ export class Sun {
   private readonly renderDistanceKm: number
 
   constructor(options: SunOptions = {}) {
-    this.renderDistanceKm = options.renderDistanceKm ?? 1_000_000
+    this.renderDistanceKm = options.renderDistanceKm ?? 2_000_000
 
     this.mesh = new Mesh(
       new SphereGeometry(1, 32, 16),

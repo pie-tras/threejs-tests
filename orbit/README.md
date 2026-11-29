@@ -4,9 +4,9 @@ Three.js OEM orbit renderer (Vue test app).
 
 ## Running with ephemeris data
 
-The renderer gets Sun position and Earth orientation from an ephemeris API. In this
-repo that API is mocked by `../anise-util`, which serves real JPL data (DE440s +
-`earth_latest_high_prec.bpc`) through ANISE. Start it first; the Vite dev server
+The renderer gets Sun/Moon positions and Earth/Moon orientation from an ephemeris API. In this
+repo that API is mocked by `../anise-util`, which serves real JPL data (DE440s,
+`earth_latest_high_prec.bpc`, Moon PA/FK kernels) through ANISE. Start it first; the Vite dev server
 proxies `/api` to it.
 
 ```sh
@@ -24,8 +24,11 @@ On first run ANISE downloads the kernels from `naif.jpl.nasa.gov` and
 - Time: UTC Unix milliseconds everywhere in the frontend; the API converts to TDB.
 - Earth mesh is in its body-fixed frame (X = 0° lon, Y = 90°E, Z = north), rotated
   into EME2000 by the ITRF93 → EME2000 rotation (IAU_EARTH outside ITRF93 coverage).
-- The Sun is drawn at its exact angular size from the camera; the directional light
-  points along Sun → Earth.
+- The Moon is a physical sphere at its geometric position, oriented by MOON_ME
+  (DE440; +X toward the mean sub-Earth point), and lit by the Sun.
+- The Sun is drawn at its exact angular size from the camera (as a proxy just inside
+  the far plane); the directional light points along Sun → Earth.
+- Camera "up" defaults to the ecliptic pole (view only; the frame stays EME2000).
 
 ## Vue / Vite template notes
 

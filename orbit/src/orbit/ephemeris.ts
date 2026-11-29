@@ -1,19 +1,22 @@
 import { Matrix4, Quaternion, Vector3 } from 'three'
 
 /*
- * Ephemeris data layer: Sun position and Earth orientation over time.
+ * Ephemeris data layer: Sun/Moon positions and Earth/Moon orientation over time.
  *
  * Coordinate conventions (must match the API / anise-util):
  *   - Render ("world") frame is EME2000: Earth-centred, J2000 equator, Z = celestial
  *     north pole, km. OEM states in EME2000 can be drawn directly.
  *   - Times are UTC Unix milliseconds. The API converts to TDB (incl. leap seconds).
- *   - sunPositionKm: apparent Sun position from Earth's centre, EME2000.
- *   - earthRotation: row-major 3x3 taking Earth body-fixed (ITRF93) vectors to EME2000.
- *     As a quaternion it is exactly the Earth object's `quaternion` in the scene.
+ *   - sunPositionKm: apparent Sun position from Earth's centre (lighting direction).
+ *   - moonPositionKm: geometric Moon position from Earth's centre (same convention as
+ *     OEM states).
+ *   - earthRotation / moonRotation: row-major 3x3 taking body-fixed vectors (ITRF93 /
+ *     MOON_ME) to EME2000. As quaternions they are exactly the bodies' `quaternion`
+ *     in the scene.
  *
  * Data is fetched in aligned chunks (default 1 h at 60 s steps) and interpolated:
- * linear for the Sun (sub-metre error at this step), slerp for Earth orientation
- * (exact for Earth's near-uniform spin over a minute).
+ * linear for positions (≈3 m error for the Sun, ≈1 m for the Moon at this step),
+ * slerp for orientations (exact for near-uniform rotation over a minute).
  */
 
 /** Raw API response for one sampled span. */
@@ -21,11 +24,15 @@ export interface EphemerisResponse {
   frame: 'EME2000'
   /** ITRF93 (high precision), IAU_EARTH (fallback outside ITRF93 coverage), or mixed. */
   earthFrame: string
+  /** MOON_ME (DE440), IAU_MOON (fallback), or mixed. */
+  moonFrame: string
   startMs: number
   stepMs: number
   count: number
   sunPositionKm: number[]
   earthRotation: number[]
+  moonPositionKm: number[]
+  moonRotation: number[]
 }
 
 /** Where ephemeris data comes from (HTTP API, test fixture, ...). */
@@ -46,6 +53,11 @@ export interface EphemerisState {
   /** Earth body-fixed → EME2000 rotation. */
   earthOrientation: Quaternion
   earthFrame: string
+  /** Moon position relative to Earth's centre, EME2000, km. */
+  moonPositionKm: Vector3
+  /** Moon body-fixed (mean Earth / polar axis) → EME2000 rotation. */
+  moonOrientation: Quaternion
+  moonFrame: string
 }
 
 export function createEphemerisState(): EphemerisState {
@@ -54,6 +66,9 @@ export function createEphemerisState(): EphemerisState {
     sunPositionKm: new Vector3(),
     earthOrientation: new Quaternion(),
     earthFrame: '',
+    moonPositionKm: new Vector3(),
+    moonOrientation: new Quaternion(),
+    moonFrame: '',
   }
 }
 
@@ -81,32 +96,32 @@ class Chunk {
   readonly stepMs: number
   readonly endMs: number
   readonly earthFrame: string
+  readonly moonFrame: string
+  private readonly count: number
   private readonly sun: Float64Array
-  private readonly quats: Quaternion[]
+  private readonly moon: Float64Array
+  private readonly earthQuats: Quaternion[]
+  private readonly moonQuats: Quaternion[]
 
   constructor(data: EphemerisResponse) {
     if (data.frame !== 'EME2000') throw new Error(`unsupported ephemeris frame ${data.frame}`)
     if (data.count < 2) throw new Error('ephemeris chunk needs at least 2 samples')
+    const n = data.count
+    expectLength('sunPositionKm', data.sunPositionKm, n * 3)
+    expectLength('moonPositionKm', data.moonPositionKm, n * 3)
+    expectLength('earthRotation', data.earthRotation, n * 9)
+    expectLength('moonRotation', data.moonRotation, n * 9)
+
+    this.count = n
     this.startMs = data.startMs
     this.stepMs = data.stepMs
-    this.endMs = data.startMs + (data.count - 1) * data.stepMs
+    this.endMs = data.startMs + (n - 1) * data.stepMs
     this.earthFrame = data.earthFrame
+    this.moonFrame = data.moonFrame
     this.sun = Float64Array.from(data.sunPositionKm)
-
-    const m = new Matrix4()
-    const r = data.earthRotation
-    this.quats = Array.from({ length: data.count }, (_, i) => {
-      const o = i * 9
-      // Matrix4.set takes row-major arguments, matching the API layout.
-      // prettier-ignore
-      m.set(
-        r[o]!, r[o + 1]!, r[o + 2]!, 0,
-        r[o + 3]!, r[o + 4]!, r[o + 5]!, 0,
-        r[o + 6]!, r[o + 7]!, r[o + 8]!, 0,
-        0, 0, 0, 1,
-      )
-      return new Quaternion().setFromRotationMatrix(m)
-    })
+    this.moon = Float64Array.from(data.moonPositionKm)
+    this.earthQuats = quaternionsFromRowMajor(data.earthRotation, n)
+    this.moonQuats = quaternionsFromRowMajor(data.moonRotation, n)
   }
 
   covers(timeMs: number): boolean {
@@ -115,20 +130,50 @@ class Chunk {
 
   evaluate(timeMs: number, out: EphemerisState): void {
     const x = (timeMs - this.startMs) / this.stepMs
-    const i = Math.min(Math.floor(x), this.quats.length - 2)
+    const i = Math.min(Math.floor(x), this.count - 2)
     const f = x - i
-    const s = this.sun
-    const a = i * 3
-    const b = a + 3
     out.timeMs = timeMs
-    out.sunPositionKm.set(
-      s[a]! + (s[b]! - s[a]!) * f,
-      s[a + 1]! + (s[b + 1]! - s[a + 1]!) * f,
-      s[a + 2]! + (s[b + 2]! - s[a + 2]!) * f,
-    )
-    out.earthOrientation.slerpQuaternions(this.quats[i]!, this.quats[i + 1]!, f)
+    lerpVec3(this.sun, i, f, out.sunPositionKm)
+    lerpVec3(this.moon, i, f, out.moonPositionKm)
+    out.earthOrientation.slerpQuaternions(this.earthQuats[i]!, this.earthQuats[i + 1]!, f)
+    out.moonOrientation.slerpQuaternions(this.moonQuats[i]!, this.moonQuats[i + 1]!, f)
     out.earthFrame = this.earthFrame
+    out.moonFrame = this.moonFrame
   }
+}
+
+function expectLength(name: string, arr: unknown, length: number): void {
+  if (!Array.isArray(arr) || arr.length !== length) {
+    throw new Error(`ephemeris field ${name} should have ${length} values`)
+  }
+}
+
+/** Linear interpolation between samples i and i+1 of a packed xyz array. */
+function lerpVec3(v: Float64Array, i: number, f: number, out: Vector3): void {
+  const a = i * 3
+  const b = a + 3
+  out.set(
+    v[a]! + (v[b]! - v[a]!) * f,
+    v[a + 1]! + (v[b + 1]! - v[a + 1]!) * f,
+    v[a + 2]! + (v[b + 2]! - v[a + 2]!) * f,
+  )
+}
+
+/** Packed row-major 3x3 matrices → quaternions. */
+function quaternionsFromRowMajor(r: number[], count: number): Quaternion[] {
+  const m = new Matrix4()
+  return Array.from({ length: count }, (_, i) => {
+    const o = i * 9
+    // Matrix4.set takes row-major arguments, matching the API layout.
+    // prettier-ignore
+    m.set(
+      r[o]!, r[o + 1]!, r[o + 2]!, 0,
+      r[o + 3]!, r[o + 4]!, r[o + 5]!, 0,
+      r[o + 6]!, r[o + 7]!, r[o + 8]!, 0,
+      0, 0, 0, 1,
+    )
+    return new Quaternion().setFromRotationMatrix(m)
+  })
 }
 
 export interface EphemerisCacheOptions {

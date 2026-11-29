@@ -83,10 +83,10 @@ function statusText(s: EphemerisStatus): string {
       return ''
     case 'loading':
       return 'Loading ephemeris…'
-    case 'ready':
-      return s.earthFrame === 'ITRF93'
-        ? 'Ephemeris: DE440 / ITRF93'
-        : `Ephemeris: DE440 / ${s.earthFrame} (outside ITRF93 coverage)`
+    case 'ready': {
+      const fallback = s.earthFrame !== 'ITRF93' || s.moonFrame !== 'MOON_ME'
+      return `Ephemeris: DE440 / ${s.earthFrame} / ${s.moonFrame}${fallback ? ' (fallback orientation model)' : ''}`
+    }
     case 'error':
       return `Ephemeris unavailable — is anise-util running? (${s.message})`
   }

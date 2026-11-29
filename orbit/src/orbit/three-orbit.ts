@@ -3,10 +3,27 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { createEphemerisState, type EphemerisCache } from './ephemeris'
 import { DebugOverlay } from './three-debug'
 import { Earth } from './three-earth'
+import { Moon } from './three-moon'
 import { Sun } from './three-sun'
 import { StatsOverlay } from './three-stats'
 import { EARTH_RADIUS_KM, ECLIPTIC_POLE, J2000_POLE } from './three-util'
 import { Viewport, type ViewportOptions } from './three-viewport'
+
+/**
+ * Depth range. Everything real is drawn at true scale and position; only the Sun is
+ * a proxy (see Sun). Ordering must hold for every camera position:
+ *
+ *   farthest real object  <  SUN_RENDER_DISTANCE  <  CAMERA_FAR
+ *   (Moon apogee ≈ 406,700 km + MAX_CAMERA_DISTANCE ≈ 1.02e6 km ≈ 1.43e6 km)
+ *
+ * Depth precision is dominated by the near plane (d² / (near · 2²⁴)), so the far
+ * plane can sit well out without affecting precision near Earth.
+ */
+const CAMERA_NEAR_KM = 10
+const CAMERA_FAR_KM = 3_000_000
+const SUN_RENDER_DISTANCE_KM = 2_000_000
+/** Far enough to frame the whole lunar orbit in a 45° field of view. */
+const MAX_CAMERA_DISTANCE_KM = EARTH_RADIUS_KM * 160
 
 /**
  * Camera interaction tuning, kept in one place.
@@ -22,7 +39,7 @@ const CONTROL_SETTINGS = {
   zoomSpeed: 1.6,
   enablePan: false,
   minDistance: EARTH_RADIUS_KM * 1.1,
-  maxDistance: EARTH_RADIUS_KM * 60,
+  maxDistance: MAX_CAMERA_DISTANCE_KM,
 } satisfies Partial<OrbitControls>
 
 export interface OrbitRendererOptions extends ViewportOptions {
@@ -52,7 +69,7 @@ export type CameraUp = 'ecliptic' | 'equatorial'
 export type EphemerisStatus =
   | { state: 'idle' }
   | { state: 'loading' }
-  | { state: 'ready'; earthFrame: string }
+  | { state: 'ready'; earthFrame: string; moonFrame: string }
   | { state: 'error'; message: string }
 
 /**
@@ -65,6 +82,7 @@ export type EphemerisStatus =
  * Composition:
  *   Viewport — renderer, canvas sizing, on-demand render loop
  *   Earth    — globe in its body-fixed frame, oriented by the ephemeris
+ *   Moon     — physical sphere at its true position/orientation, lit by the Sun
  *   Sun      — angular-size-correct sphere + directional light along Sun→Earth
  *   OrbitControls — camera interaction around the Earth's centre, about `cameraUp`
  *   DebugOverlay / StatsOverlay — optional frame axes and performance readouts
@@ -79,6 +97,7 @@ export class OrbitRenderer {
   controls: OrbitControls
   readonly earth: Earth
   readonly sun: Sun
+  readonly moon: Moon
   readonly debugOverlay: DebugOverlay
   readonly statsOverlay: StatsOverlay
 
@@ -97,8 +116,7 @@ export class OrbitRenderer {
 
     if (!options.alpha) this.scene.background = new Color(options.background ?? 0x000000)
 
-    // Distances are km. Far must exceed the Sun's render distance (1e6 km, see Sun).
-    this.camera = new PerspectiveCamera(45, 1, 10, 2_000_000)
+    this.camera = new PerspectiveCamera(45, 1, CAMERA_NEAR_KM, CAMERA_FAR_KM)
     this.camera.position.set(EARTH_RADIUS_KM * 3.2, EARTH_RADIUS_KM * 1.2, EARTH_RADIUS_KM * 1.2)
     this.cameraUp = options.cameraUp ?? 'ecliptic'
     this.camera.up.copy(upVector(this.cameraUp)) // must be set before OrbitControls is built
@@ -115,8 +133,10 @@ export class OrbitRenderer {
       (err: unknown) => console.error('[OrbitRenderer] failed to load Earth texture', err),
     )
 
-    this.sun = new Sun()
+    this.sun = new Sun({ renderDistanceKm: SUN_RENDER_DISTANCE_KM })
     this.scene.add(this.sun.object)
+    this.moon = new Moon()
+    this.scene.add(this.moon.object)
     // Faint fill so the night side isn't pure black (until the night-lights shader).
     this.scene.add(new AmbientLight(0xffffff, 0.08))
 
@@ -199,6 +219,7 @@ export class OrbitRenderer {
     this.controls.dispose()
     this.earth.dispose()
     this.sun.dispose()
+    this.moon.dispose()
     this.debugOverlay.dispose()
     this.statsOverlay.dispose()
     this.viewport.dispose()
@@ -209,10 +230,12 @@ export class OrbitRenderer {
     this.earth.setOrientation(s.earthOrientation)
     this.sun.setPosition(s.sunPositionKm)
     this.debugOverlay.setSunPosition(s.sunPositionKm)
+    this.moon.setPosition(s.moonPositionKm)
+    this.moon.setOrientation(s.moonOrientation)
     this.viewport.requestRender()
     const st = this.status
-    if (st.state !== 'ready' || st.earthFrame !== s.earthFrame) {
-      this.setStatus({ state: 'ready', earthFrame: s.earthFrame })
+    if (st.state !== 'ready' || st.earthFrame !== s.earthFrame || st.moonFrame !== s.moonFrame) {
+      this.setStatus({ state: 'ready', earthFrame: s.earthFrame, moonFrame: s.moonFrame })
     }
   }
 
