@@ -70,9 +70,19 @@ export class OrbitRenderer {
       (err: unknown) => console.error('[OrbitRenderer] failed to load Earth texture', err),
     )
 
-    // controls.update() returns true while the camera is moving (incl. damping),
-    // so the loop only renders while something actually changes.
-    this.unsubscribers.push(this.viewport.onFrame((dt) => this.controls.update(dt)))
+    // Two paths are needed to catch every camera change:
+    //  - Input handlers (wheel, drag, keys) call controls.update() synchronously and
+    //    emit 'change'. That update also records the "last position", so the frame
+    //    loop's update() below would return false for it — wheel zoom in particular
+    //    is undamped and would never be drawn without this listener.
+    //  - Damping glides happen only in the frame loop's update(), which returns true
+    //    while the camera is still moving.
+    const onControlsChange = () => this.viewport.requestRender()
+    this.controls.addEventListener('change', onControlsChange)
+    this.unsubscribers.push(
+      () => this.controls.removeEventListener('change', onControlsChange),
+      this.viewport.onFrame((dt) => this.controls.update(dt)),
+    )
 
     this.viewport.setView(this.scene, this.camera)
   }
