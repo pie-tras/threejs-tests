@@ -1,0 +1,7 @@
+[package]
+name = "anise-util"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anise = "0.10.6"
