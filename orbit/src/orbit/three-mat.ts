@@ -1,4 +1,4 @@
-import { Color, MeshBasicMaterial, SRGBColorSpace, TextureLoader, type Texture } from 'three'
+import { Color, MeshLambertMaterial, SRGBColorSpace, TextureLoader, type Texture } from 'three'
 
 const loader = new TextureLoader()
 
@@ -19,15 +19,16 @@ export async function loadColorTexture(
 }
 
 /**
- * Unlit day-side Earth material. Shows a flat placeholder colour until a map is
- * assigned, so the globe is visible while the texture streams in.
+ * Sun-lit day-side Earth material (simple Lambert shading; the day/night shader
+ * replaces this in the visual pass). Shows a flat placeholder colour until a map
+ * is assigned, so the globe is visible while the texture streams in.
  */
-export function createEarthDayMaterial(): MeshBasicMaterial {
-  return new MeshBasicMaterial({ color: new Color(0x1d3557) })
+export function createEarthDayMaterial(): MeshLambertMaterial {
+  return new MeshLambertMaterial({ color: new Color(0x1d3557) })
 }
 
-/** Assign a colour map to a basic material and reset the placeholder tint. */
-export function applyColorMap(material: MeshBasicMaterial, map: Texture): void {
+/** Assign a colour map to a material and reset the placeholder tint. */
+export function applyColorMap(material: MeshLambertMaterial, map: Texture): void {
   material.map = map
   material.color.set(0xffffff)
   material.needsUpdate = true

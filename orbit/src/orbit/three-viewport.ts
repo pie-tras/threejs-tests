@@ -22,6 +22,8 @@ export interface ViewportOptions {
 /** Return true to request a render this frame. `dt` is seconds since last frame. */
 export type FrameCallback = (dt: number) => boolean | void
 export type ResizeCallback = (size: Readonly<ViewportSize>) => void
+/** Called around every actual draw (not every animation frame — rendering is on demand). */
+export type RenderCallback = () => void
 
 /**
  * Owns the WebGL renderer, its canvas, sizing and the render loop.
@@ -56,6 +58,8 @@ export class Viewport {
   private readonly maxPixelRatio: number
   private readonly frameCallbacks = new Set<FrameCallback>()
   private readonly resizeCallbacks = new Set<ResizeCallback>()
+  private readonly beforeRenderCallbacks = new Set<RenderCallback>()
+  private readonly afterRenderCallbacks = new Set<RenderCallback>()
   private readonly resizeObserver: ResizeObserver
   private readonly intersectionObserver: IntersectionObserver
   private usesDevicePixelBox = true
@@ -144,6 +148,16 @@ export class Viewport {
     return () => this.resizeCallbacks.delete(cb)
   }
 
+  /** Register callbacks around each draw (e.g. stats timing). Returns unsubscribe. */
+  onRender(before: RenderCallback | null, after: RenderCallback | null): () => void {
+    if (before) this.beforeRenderCallbacks.add(before)
+    if (after) this.afterRenderCallbacks.add(after)
+    return () => {
+      if (before) this.beforeRenderCallbacks.delete(before)
+      if (after) this.afterRenderCallbacks.delete(after)
+    }
+  }
+
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
@@ -155,6 +169,8 @@ export class Viewport {
     this.canvas.removeEventListener('webglcontextrestored', this.onContextRestored)
     this.frameCallbacks.clear()
     this.resizeCallbacks.clear()
+    this.beforeRenderCallbacks.clear()
+    this.afterRenderCallbacks.clear()
     this.renderer.dispose()
     // Browsers cap live WebGL contexts (~16); release ours now instead of waiting
     // for GC, so hosts that mount/unmount the view repeatedly don't run out.
@@ -274,7 +290,9 @@ export class Viewport {
   private renderNow(): void {
     this.dirty = false
     if (!this.scene || !this.camera || this.size.width === 0 || this.size.height === 0) return
+    this.beforeRenderCallbacks.forEach((cb) => cb())
     this.renderer.render(this.scene, this.camera)
+    this.afterRenderCallbacks.forEach((cb) => cb())
   }
 
   private onIntersect = (entries: IntersectionObserverEntry[]): void => {

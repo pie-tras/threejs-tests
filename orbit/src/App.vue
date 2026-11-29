@@ -1,6 +1,100 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { markRaw, onBeforeUnmount, ref } from 'vue'
 import OrbitRender from './orbit/OrbitRender.vue'
+import { EphemerisCache, HttpEphemerisSource } from './orbit/ephemeris'
+import { SimClock } from './orbit/sim-clock'
+import type { CameraUp, EphemerisStatus } from './orbit/three-orbit'
+import { DEBUG_COLORS } from './orbit/three-debug'
+
+// --- Time -------------------------------------------------------------------
+// The clock lives at app level and is pushed into every view as a plain number.
+// One ephemeris cache is shared by all views (served by ../anise-util via /api).
+const clock = new SimClock()
+const ephemeris = markRaw(new EphemerisCache(new HttpEphemerisSource('/api')))
+
+const timeMs = ref(clock.nowSecond())
+const live = ref(true)
+const playing = ref(true)
+const rate = ref(1)
+const editTime = ref(toInputValue(timeMs.value))
+const ephemerisStatus = ref<EphemerisStatus>({ state: 'idle' })
+const debug = ref(false)
+const stats = ref(false)
+const cameraUp = ref<CameraUp>('ecliptic')
+
+const hex = (c: number) => `#${c.toString(16).padStart(6, '0')}`
+const debugLegend = [
+  { color: hex(DEBUG_COLORS.earth), label: 'Earth spin axis + equator (live)' },
+  { color: hex(DEBUG_COLORS.j2000), label: 'J2000 pole (EME2000 Z)' },
+  { color: hex(DEBUG_COLORS.ecliptic), label: 'Ecliptic pole + plane (23.44°)' },
+  { color: hex(DEBUG_COLORS.sun), label: 'Earth → Sun' },
+  { color: hex(DEBUG_COLORS.moonOrbit), label: 'Moon orbit (±½ month)' },
+  { color: hex(DEBUG_COLORS.earthOrbit), label: 'Earth orbit (±6 h)' },
+]
+
+const stopTick = clock.onTick((t) => {
+  timeMs.value = t
+  live.value = clock.live
+})
+onBeforeUnmount(() => {
+  stopTick()
+  clock.dispose()
+})
+
+function syncControls() {
+  playing.value = clock.playing
+  rate.value = clock.rate
+  live.value = clock.live
+}
+
+function goLive() {
+  clock.goLive()
+  editTime.value = toInputValue(clock.nowSecond())
+  syncControls()
+}
+
+function applyEditTime() {
+  // The input shows UTC, so parse it as UTC rather than local time.
+  const t = Date.parse(`${editTime.value}Z`)
+  if (Number.isFinite(t)) clock.set(t)
+  syncControls()
+}
+
+function togglePlay() {
+  if (clock.playing) clock.pause()
+  else clock.play()
+  syncControls()
+}
+
+function changeRate(e: Event) {
+  clock.setRate(Number((e.target as HTMLSelectElement).value))
+  syncControls()
+}
+
+function formatUtc(ms: number): string {
+  return `${new Date(ms).toISOString().slice(0, 19).replace('T', ' ')} UTC`
+}
+
+function toInputValue(ms: number): string {
+  return new Date(ms).toISOString().slice(0, 19)
+}
+
+function statusText(s: EphemerisStatus): string {
+  switch (s.state) {
+    case 'idle':
+      return ''
+    case 'loading':
+      return 'Loading ephemeris…'
+    case 'ready': {
+      const fallback = s.earthFrame !== 'ITRF93' || s.moonFrame !== 'MOON_ME'
+      return `Ephemeris: DE440 / ${s.earthFrame} / ${s.moonFrame}${fallback ? ' (fallback orientation model)' : ''}`
+    }
+    case 'error':
+      return `Ephemeris unavailable — is anise-util running? (${s.message})`
+  }
+}
+
+// --- Layout stress test -------------------------------------------------------
 
 // Test harness: every control here changes the renderer's container size in a
 // different way, to verify the canvas tracks it without stretching or flicker.
@@ -32,25 +126,82 @@ function startDrag(e: PointerEvent) {
       <button @click="sidebarOpen = !sidebarOpen">Toggle sidebar (animated)</button>
       <button @click="showSecond = !showSecond">Toggle split view</button>
       <button @click="mounted = !mounted">{{ mounted ? 'Unmount' : 'Mount' }}</button>
+      <label>
+        View up
+        <select v-model="cameraUp">
+          <option value="ecliptic">Ecliptic</option>
+          <option value="equatorial">Equatorial (J2000)</option>
+        </select>
+      </label>
+      <label><input v-model="stats" type="checkbox" /> Stats</label>
+      <label><input v-model="debug" type="checkbox" /> Debug axes</label>
+      <ul v-if="debug" class="legend">
+        <li v-for="item in debugLegend" :key="item.label">
+          <span class="swatch" :style="{ background: item.color }" />{{ item.label }}
+        </li>
+      </ul>
     </header>
+
+    <div class="timebar">
+      <time class="clock" :datetime="new Date(timeMs).toISOString()">{{ formatUtc(timeMs) }}</time>
+      <span v-if="live" class="live">LIVE</span>
+      <button @click="togglePlay">{{ playing ? 'Pause' : 'Play' }}</button>
+      <select :value="rate" @change="changeRate">
+        <option :value="1">1×</option>
+        <option :value="60">60×</option>
+        <option :value="600">600×</option>
+        <option :value="3600">3600×</option>
+      </select>
+      <form class="set-time" @submit.prevent="applyEditTime">
+        <input v-model="editTime" type="datetime-local" step="1" aria-label="Time (UTC)" />
+        <span>UTC</span>
+        <button type="submit">Set</button>
+      </form>
+      <button :disabled="live" @click="goLive">Now</button>
+      <span class="status" :class="ephemerisStatus.state">{{ statusText(ephemerisStatus) }}</span>
+    </div>
 
     <div class="body">
       <aside :class="{ open: sidebarOpen }">
         <p>Sidebar</p>
         <p>Drag the bottom-right corner of the box below to resize it.</p>
         <div class="resizable">
-          <OrbitRender v-if="mounted" />
+          <OrbitRender
+            v-if="mounted"
+            :time="timeMs"
+            :ephemeris="ephemeris"
+            :debug="debug"
+            :stats="stats"
+            :camera-up="cameraUp"
+            @ephemeris-status="ephemerisStatus = $event"
+          />
         </div>
       </aside>
 
       <main :style="{ '--split': `${split}%` }" :class="{ split: showSecond }">
         <section class="pane">
-          <OrbitRender v-if="mounted" />
+          <OrbitRender
+            v-if="mounted"
+            :time="timeMs"
+            :ephemeris="ephemeris"
+            :debug="debug"
+            :stats="stats"
+            :camera-up="cameraUp"
+            @ephemeris-status="ephemerisStatus = $event"
+          />
         </section>
         <template v-if="showSecond">
           <div class="divider" @pointerdown.prevent="startDrag" />
           <section class="pane">
-            <OrbitRender v-if="mounted" />
+            <OrbitRender
+              v-if="mounted"
+              :time="timeMs"
+              :ephemeris="ephemeris"
+              :debug="debug"
+              :stats="stats"
+              :camera-up="cameraUp"
+              @ephemeris-status="ephemerisStatus = $event"
+            />
           </section>
         </template>
       </main>
@@ -75,6 +226,56 @@ body,
   display: flex;
   flex-direction: column;
   height: 100%;
+}
+.legend {
+  display: flex;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.85em;
+  flex-wrap: wrap;
+}
+.swatch {
+  display: inline-block;
+  width: 14px;
+  height: 3px;
+  margin-right: 5px;
+  vertical-align: middle;
+}
+.timebar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 6px 12px;
+  border-bottom: 1px solid #333;
+  flex-wrap: wrap;
+}
+.clock {
+  font-family: ui-monospace, monospace;
+  font-size: 1.1em;
+  font-variant-numeric: tabular-nums;
+  min-width: 23ch;
+}
+.live {
+  background: #c62828;
+  color: #fff;
+  font-size: 0.75em;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 3px;
+}
+.set-time {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+.status {
+  font-size: 0.85em;
+  color: #9a9a9a;
+}
+.status.error {
+  color: #ef9a9a;
 }
 header {
   display: flex;
