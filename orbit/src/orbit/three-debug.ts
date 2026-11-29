@@ -8,10 +8,7 @@ import {
   LineLoop,
   Vector3,
 } from 'three'
-import { disposeObject, EARTH_RADIUS_KM } from './three-util'
-
-/** Mean obliquity of the ecliptic at J2000 (IAU 2006): 84381.406″. */
-export const OBLIQUITY_J2000_RAD = ((84381.406 / 3600) * Math.PI) / 180
+import { disposeObject, EARTH_RADIUS_KM, OBLIQUITY_J2000_RAD } from './three-util'
 
 export const DEBUG_COLORS = {
   /** Earth's spin axis + equator, from the live ephemeris orientation. */

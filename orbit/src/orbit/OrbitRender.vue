@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, useTemplateRef, watch } from 'vue'
 import type { EphemerisCache } from './ephemeris'
-import { OrbitRenderer, type EphemerisStatus } from './three-orbit'
+import { OrbitRenderer, type CameraUp, type EphemerisStatus } from './three-orbit'
 
 const props = withDefaults(
   defineProps<{
@@ -13,6 +13,10 @@ const props = withDefaults(
     maxPixelRatio?: number
     /** Show the frame-debug overlay. */
     debug?: boolean
+    /** Show the performance overlay (Stats + renderer.info). */
+    stats?: boolean
+    /** Screen-up pole: 'ecliptic' (default) or 'equatorial'. View only. */
+    cameraUp?: CameraUp
   }>(),
   {
     time: undefined,
@@ -20,6 +24,8 @@ const props = withDefaults(
     textureBaseUrl: `${import.meta.env.BASE_URL}textures/`,
     maxPixelRatio: 2,
     debug: false,
+    stats: false,
+    cameraUp: 'ecliptic',
   },
 )
 
@@ -41,6 +47,8 @@ onMounted(() => {
     ephemeris: props.ephemeris,
     onEphemerisStatus: (status) => emit('ephemeris-status', status),
     debug: props.debug,
+    stats: props.stats,
+    cameraUp: props.cameraUp,
   })
   if (props.time !== undefined) renderer.setTime(props.time)
 })
@@ -55,6 +63,16 @@ watch(
 watch(
   () => props.debug,
   (debug) => renderer?.setDebug(debug),
+)
+
+watch(
+  () => props.stats,
+  (stats) => renderer?.setStats(stats),
+)
+
+watch(
+  () => props.cameraUp,
+  (up) => renderer?.setCameraUp(up),
 )
 
 onBeforeUnmount(() => {

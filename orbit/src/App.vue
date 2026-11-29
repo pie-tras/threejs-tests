@@ -3,7 +3,7 @@ import { markRaw, onBeforeUnmount, ref } from 'vue'
 import OrbitRender from './orbit/OrbitRender.vue'
 import { EphemerisCache, HttpEphemerisSource } from './orbit/ephemeris'
 import { SimClock } from './orbit/sim-clock'
-import type { EphemerisStatus } from './orbit/three-orbit'
+import type { CameraUp, EphemerisStatus } from './orbit/three-orbit'
 import { DEBUG_COLORS } from './orbit/three-debug'
 
 // --- Time -------------------------------------------------------------------
@@ -19,6 +19,8 @@ const rate = ref(1)
 const editTime = ref(toInputValue(timeMs.value))
 const ephemerisStatus = ref<EphemerisStatus>({ state: 'idle' })
 const debug = ref(false)
+const stats = ref(false)
+const cameraUp = ref<CameraUp>('ecliptic')
 
 const hex = (c: number) => `#${c.toString(16).padStart(6, '0')}`
 const debugLegend = [
@@ -122,6 +124,14 @@ function startDrag(e: PointerEvent) {
       <button @click="sidebarOpen = !sidebarOpen">Toggle sidebar (animated)</button>
       <button @click="showSecond = !showSecond">Toggle split view</button>
       <button @click="mounted = !mounted">{{ mounted ? 'Unmount' : 'Mount' }}</button>
+      <label>
+        View up
+        <select v-model="cameraUp">
+          <option value="ecliptic">Ecliptic</option>
+          <option value="equatorial">Equatorial (J2000)</option>
+        </select>
+      </label>
+      <label><input v-model="stats" type="checkbox" /> Stats</label>
       <label><input v-model="debug" type="checkbox" /> Debug axes</label>
       <ul v-if="debug" class="legend">
         <li v-for="item in debugLegend" :key="item.label">
@@ -159,6 +169,8 @@ function startDrag(e: PointerEvent) {
             :time="timeMs"
             :ephemeris="ephemeris"
             :debug="debug"
+            :stats="stats"
+            :camera-up="cameraUp"
             @ephemeris-status="ephemerisStatus = $event"
           />
         </div>
@@ -171,6 +183,8 @@ function startDrag(e: PointerEvent) {
             :time="timeMs"
             :ephemeris="ephemeris"
             :debug="debug"
+            :stats="stats"
+            :camera-up="cameraUp"
             @ephemeris-status="ephemerisStatus = $event"
           />
         </section>
@@ -182,6 +196,8 @@ function startDrag(e: PointerEvent) {
               :time="timeMs"
               :ephemeris="ephemeris"
               :debug="debug"
+              :stats="stats"
+              :camera-up="cameraUp"
               @ephemeris-status="ephemerisStatus = $event"
             />
           </section>

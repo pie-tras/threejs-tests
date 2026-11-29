@@ -4,7 +4,8 @@ import { createEphemerisState, type EphemerisCache } from './ephemeris'
 import { DebugOverlay } from './three-debug'
 import { Earth } from './three-earth'
 import { Sun } from './three-sun'
-import { EARTH_RADIUS_KM } from './three-util'
+import { StatsOverlay } from './three-stats'
+import { EARTH_RADIUS_KM, ECLIPTIC_POLE, J2000_POLE } from './three-util'
 import { Viewport, type ViewportOptions } from './three-viewport'
 
 /**
@@ -34,7 +35,19 @@ export interface OrbitRendererOptions extends ViewportOptions {
   onEphemerisStatus?: (status: EphemerisStatus) => void
   /** Show the frame-debug overlay (axes, equator/ecliptic, Sun line). */
   debug?: boolean
+  /** Show the performance overlay (Stats + renderer.info) in the view's corners. */
+  stats?: boolean
+  /** Which pole is "up" on screen. View-only; the world frame stays EME2000. Default 'ecliptic'. */
+  cameraUp?: CameraUp
 }
+
+/**
+ * Screen "up" for the camera.
+ *  - 'ecliptic':   ecliptic north pole. The Sun's path is horizontal and Earth shows
+ *                  its 23.44° tilt, like the textbook picture.
+ *  - 'equatorial': J2000 pole (EME2000 Z). Earth's spin axis is ~vertical.
+ */
+export type CameraUp = 'ecliptic' | 'equatorial'
 
 export type EphemerisStatus =
   | { state: 'idle' }
@@ -53,7 +66,8 @@ export type EphemerisStatus =
  *   Viewport — renderer, canvas sizing, on-demand render loop
  *   Earth    — globe in its body-fixed frame, oriented by the ephemeris
  *   Sun      — angular-size-correct sphere + directional light along Sun→Earth
- *   OrbitControls — camera interaction around the Earth's centre
+ *   OrbitControls — camera interaction around the Earth's centre, about `cameraUp`
+ *   DebugOverlay / StatsOverlay — optional frame axes and performance readouts
  *
  * Time is pushed in with `setTime(utcMs)`; the renderer owns no clock.
  */
@@ -61,10 +75,12 @@ export class OrbitRenderer {
   readonly viewport: Viewport
   readonly scene = new Scene()
   readonly camera: PerspectiveCamera
-  readonly controls: OrbitControls
+  /** Rebuilt when the camera's up axis changes (OrbitControls caches `camera.up`). */
+  controls: OrbitControls
   readonly earth: Earth
   readonly sun: Sun
   readonly debugOverlay: DebugOverlay
+  readonly statsOverlay: StatsOverlay
 
   private readonly unsubscribers: Array<() => void> = []
   private readonly ephemeris: EphemerisCache | undefined
@@ -73,6 +89,7 @@ export class OrbitRenderer {
   private status: EphemerisStatus = { state: 'idle' }
   private timeMs = NaN
   private disposed = false
+  private cameraUp: CameraUp
 
   constructor(container: HTMLElement, options: OrbitRendererOptions) {
     this.viewport = new Viewport(container, options)
@@ -82,12 +99,11 @@ export class OrbitRenderer {
 
     // Distances are km. Far must exceed the Sun's render distance (1e6 km, see Sun).
     this.camera = new PerspectiveCamera(45, 1, 10, 2_000_000)
-    this.camera.up.set(0, 0, 1) // Z-up world; must be set before OrbitControls is built
     this.camera.position.set(EARTH_RADIUS_KM * 3.2, EARTH_RADIUS_KM * 1.2, EARTH_RADIUS_KM * 1.2)
+    this.cameraUp = options.cameraUp ?? 'ecliptic'
+    this.camera.up.copy(upVector(this.cameraUp)) // must be set before OrbitControls is built
     this.camera.lookAt(0, 0, 0)
-
-    this.controls = new OrbitControls(this.camera, renderer.domElement)
-    Object.assign(this.controls, CONTROL_SETTINGS)
+    this.controls = this.createControls()
 
     this.earth = new Earth({
       dayTextureUrl: joinUrl(options.textureBaseUrl, 'day3600x1800.jpg'),
@@ -112,19 +128,12 @@ export class OrbitRenderer {
     this.ephemeris = options.ephemeris
     this.onEphemerisStatus = options.onEphemerisStatus
 
-    // Two paths are needed to catch every camera change:
-    //  - Input handlers (wheel, drag, keys) call controls.update() synchronously and
-    //    emit 'change'. That update also records the "last position", so the frame
-    //    loop's update() below would return false for it — wheel zoom in particular
-    //    is undamped and would never be drawn without this listener.
-    //  - Damping glides happen only in the frame loop's update(), which returns true
-    //    while the camera is still moving.
-    const onControlsChange = () => this.viewport.requestRender()
-    this.controls.addEventListener('change', onControlsChange)
-    this.unsubscribers.push(
-      () => this.controls.removeEventListener('change', onControlsChange),
-      this.viewport.onFrame((dt) => this.controls.update(dt)),
-    )
+    this.statsOverlay = new StatsOverlay(this.viewport, container)
+    this.statsOverlay.setVisible(options.stats ?? false)
+
+    // Damping glides happen only here: update() returns true while the camera is
+    // still moving. (Input-driven changes are caught by the 'change' listener.)
+    this.unsubscribers.push(this.viewport.onFrame((dt) => this.controls.update(dt)))
 
     this.viewport.setView(this.scene, this.camera)
   }
@@ -161,6 +170,24 @@ export class OrbitRenderer {
     )
   }
 
+  /** Change which pole is screen-up. Keeps the camera's position and target. */
+  setCameraUp(up: CameraUp): void {
+    if (up === this.cameraUp) return
+    this.cameraUp = up
+    const target = this.controls.target.clone()
+    this.controls.dispose()
+    this.camera.up.copy(upVector(up))
+    this.camera.lookAt(target)
+    this.controls = this.createControls()
+    this.controls.target.copy(target)
+    this.controls.update()
+    this.viewport.requestRender()
+  }
+
+  setStats(enabled: boolean): void {
+    this.statsOverlay.setVisible(enabled)
+  }
+
   setDebug(enabled: boolean): void {
     this.debugOverlay.setVisible(enabled)
     this.viewport.requestRender()
@@ -173,6 +200,7 @@ export class OrbitRenderer {
     this.earth.dispose()
     this.sun.dispose()
     this.debugOverlay.dispose()
+    this.statsOverlay.dispose()
     this.viewport.dispose()
   }
 
@@ -188,10 +216,26 @@ export class OrbitRenderer {
     }
   }
 
+  private createControls(): OrbitControls {
+    const controls = new OrbitControls(this.camera, this.viewport.canvas)
+    Object.assign(controls, CONTROL_SETTINGS)
+    // Input handlers (wheel, drag, keys) call controls.update() synchronously and emit
+    // 'change'. That update also records the "last position", so the frame loop's
+    // update() returns false for it — wheel zoom in particular is undamped and would
+    // never be drawn without this listener. A disposed instance no longer receives
+    // input, so its listener simply goes quiet when the controls are rebuilt.
+    controls.addEventListener('change', () => this.viewport.requestRender())
+    return controls
+  }
+
   private setStatus(status: EphemerisStatus): void {
     this.status = status
     this.onEphemerisStatus?.(status)
   }
+}
+
+function upVector(up: CameraUp) {
+  return up === 'ecliptic' ? ECLIPTIC_POLE : J2000_POLE
 }
 
 function joinUrl(base: string, path: string): string {
