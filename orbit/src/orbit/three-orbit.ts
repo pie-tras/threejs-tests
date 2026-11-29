@@ -1,0 +1,79 @@
+import { Color, PerspectiveCamera, Scene } from 'three'
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
+import { Earth } from './three-earth'
+import { EARTH_RADIUS_KM } from './three-util'
+import { Viewport, type ViewportOptions } from './three-viewport'
+
+export interface OrbitRendererOptions extends ViewportOptions {
+  /** Base URL for texture assets, e.g. `${import.meta.env.BASE_URL}textures/`. */
+  textureBaseUrl: string
+  background?: number
+}
+
+/**
+ * Framework-agnostic entry point: give it a sized container element, call
+ * `dispose()` when done. Hosts (Vue, React, plain DOM) wrap only this class.
+ *
+ * Composition:
+ *   Viewport — renderer, canvas sizing, on-demand render loop
+ *   Earth    — globe in its body-fixed frame
+ *   OrbitControls — camera interaction around the Earth's centre
+ */
+export class OrbitRenderer {
+  readonly viewport: Viewport
+  readonly scene = new Scene()
+  readonly camera: PerspectiveCamera
+  readonly controls: OrbitControls
+  readonly earth: Earth
+
+  private readonly unsubscribers: Array<() => void> = []
+
+  constructor(container: HTMLElement, options: OrbitRendererOptions) {
+    this.viewport = new Viewport(container, options)
+    const { renderer } = this.viewport
+
+    if (!options.alpha) this.scene.background = new Color(options.background ?? 0x000000)
+
+    // Distances are km. Near/far bracket LEO through beyond-GEO comfortably.
+    this.camera = new PerspectiveCamera(45, 1, 10, 2_000_000)
+    this.camera.up.set(0, 0, 1) // Z-up world; must be set before OrbitControls is built
+    this.camera.position.set(EARTH_RADIUS_KM * 3.2, EARTH_RADIUS_KM * 1.2, EARTH_RADIUS_KM * 1.2)
+    this.camera.lookAt(0, 0, 0)
+
+    this.controls = new OrbitControls(this.camera, renderer.domElement)
+    this.controls.enableDamping = true
+    this.controls.dampingFactor = 0.08
+    this.controls.enablePan = false
+    this.controls.minDistance = EARTH_RADIUS_KM * 1.1
+    this.controls.maxDistance = EARTH_RADIUS_KM * 60
+    this.controls.zoomSpeed = 0.8
+    this.controls.rotateSpeed = 0.6
+
+    this.earth = new Earth({
+      dayTextureUrl: joinUrl(options.textureBaseUrl, 'day3600x1800.jpg'),
+      anisotropy: renderer.capabilities.getMaxAnisotropy(),
+    })
+    this.scene.add(this.earth.object)
+    this.earth.ready.then(
+      () => this.viewport.requestRender(),
+      (err: unknown) => console.error('[OrbitRenderer] failed to load Earth texture', err),
+    )
+
+    // controls.update() returns true while the camera is moving (incl. damping),
+    // so the loop only renders while something actually changes.
+    this.unsubscribers.push(this.viewport.onFrame((dt) => this.controls.update(dt)))
+
+    this.viewport.setView(this.scene, this.camera)
+  }
+
+  dispose(): void {
+    this.unsubscribers.forEach((u) => u())
+    this.controls.dispose()
+    this.earth.dispose()
+    this.viewport.dispose()
+  }
+}
+
+function joinUrl(base: string, path: string): string {
+  return base.endsWith('/') ? base + path : `${base}/${path}`
+}
