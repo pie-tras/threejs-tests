@@ -1,4 +1,10 @@
-import { PerspectiveCamera, WebGLRenderer, type Camera, type Scene } from 'three'
+import {
+  OrthographicCamera,
+  PerspectiveCamera,
+  WebGLRenderer,
+  type Camera,
+  type Scene,
+} from 'three'
 
 export interface ViewportSize {
   /** CSS pixels. */
@@ -37,7 +43,13 @@ export type RenderCallback = () => void
  *  - On resize we render synchronously inside the observer callback. Observers fire
  *    after layout but before paint, so the resized frame is painted in the same
  *    frame as the layout change — no stretched or blank frames while dragging.
- *  - Camera aspect is updated here, in one place, rather than by each consumer.
+ *  - Camera projection is updated here, in one place, rather than by each consumer:
+ *      PerspectiveCamera  → aspect = width / height
+ *      OrthographicCamera → frustum spans the viewport in CSS pixels, centred on the
+ *                           camera (1 world unit = 1 CSS px at zoom 1), so resizing
+ *                           never rescales content; `camera.zoom` sets the scale.
+ *  - A 0×0 container (display:none, detached by <KeepAlive>, collapsed) only marks
+ *    the view hidden: the drawing buffer is kept, so showing it again is cheap.
  *
  * Rendering is on demand: a frame is drawn only when something requested it
  * (requestRender, a frame callback returning true, or a resize). The rAF loop is
@@ -212,6 +224,13 @@ export class Viewport {
   }
 
   private applySize(width: number, height: number, pixelWidth: number, pixelHeight: number): void {
+    if (width <= 0 || height <= 0) {
+      // Hidden (display:none / detached by <KeepAlive> / collapsed). Keep the buffer
+      // and camera as they are; renderNow() skips while the size is zero.
+      this.size.width = 0
+      this.size.height = 0
+      return
+    }
     // Enforce the pixel-ratio cap on the exact device size.
     const ratio = width > 0 ? pixelWidth / width : 1
     if (ratio > this.maxPixelRatio) {
@@ -243,9 +262,17 @@ export class Viewport {
 
   private updateCamera(): void {
     const { width, height } = this.size
-    if (this.camera instanceof PerspectiveCamera && width > 0 && height > 0) {
-      this.camera.aspect = width / height
-      this.camera.updateProjectionMatrix()
+    const cam = this.camera
+    if (width <= 0 || height <= 0) return
+    if (cam instanceof PerspectiveCamera) {
+      cam.aspect = width / height
+      cam.updateProjectionMatrix()
+    } else if (cam instanceof OrthographicCamera) {
+      cam.left = -width / 2
+      cam.right = width / 2
+      cam.top = height / 2
+      cam.bottom = -height / 2
+      cam.updateProjectionMatrix()
     }
   }
 

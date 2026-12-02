@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { SimClock } from '../orbit/sim-clock'
+import type { SimClock } from '../three/orbit/sim-clock'
 import { formatUtc } from './time-format'
 import { useSimTime } from './useSimTime'
 
