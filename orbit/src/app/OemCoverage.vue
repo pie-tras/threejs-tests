@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { OemSummary } from '../orbit/oem-client'
-import type { SimClock } from '../orbit/sim-clock'
+import type { OemSummary } from '../three/orbit/oem-client'
+import type { SimClock } from '../three/orbit/sim-clock'
 import { formatDuration } from './time-format'
 import { useSimTime } from './useSimTime'
 

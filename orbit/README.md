@@ -1,6 +1,38 @@
 # orbit
 
-Three.js OEM orbit renderer (Vue test app).
+Three.js renderers (orbit view, image viewer) with a Vue test app.
+
+## Structure
+
+```
+src/three/            framework-agnostic three.js code
+  core/               shared by every scene
+    viewport.ts       renderer, canvas sizing (ResizeObserver, DPR), on-demand loop,
+                      camera projection on resize (perspective + orthographic)
+    scene-view.ts     SceneView base: viewport + scene + camera, controls wiring,
+                      stats overlay, ordered disposal
+    stats-overlay.ts  three.js Stats + renderer.info in the view's corners
+    util.ts           disposal, reusable line buffers
+  orbit/              OrbitView (Earth, Moon, Sun, OEM spacecraft) + data clients
+  image/              ImageView (raster on a quad, GPU stretch), stats, stretch LUTs
+  vue/                thin Vue wrappers: useSceneView() + OrbitView.vue / ImageView.vue
+src/app/              test-app panes, panels and shared state (workspaces)
+```
+
+A new scene is a `SceneView` subclass (build content in the constructor, expose
+domain methods) plus a ~50-line Vue wrapper using `useSceneView`. Views are
+swappable with `<KeepAlive><component :is>`; a deactivated view keeps its camera,
+data and GPU resources, and resizes correctly when shown again.
+
+### Image viewer
+
+Images are kept in raw sample units (`RasterImage`: 8-bit, 16-bit or float; mono
+or RGB). Display = curve((x − black) / (white − black)) ^ (1/γ), with black/white
+as shader uniforms and the curve as a 1024-entry LUT (linear, sqrt, log, asinh,
+histogram equalisation — a custom curve editor would just write the LUT).
+Statistics (per-channel histograms, min/max/mean/σ, percentiles) are computed once
+on the CPU and shared by every view of the image.
+
 
 ## Running with ephemeris data
 

@@ -1,5 +1,5 @@
 import Stats from 'three/addons/libs/stats.module.js'
-import type { Viewport } from './three-viewport'
+import type { Viewport } from './viewport'
 
 /**
  * Performance overlay pinned to the viewport's corners (inside its container, so it

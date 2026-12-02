@@ -9,7 +9,8 @@ import {
   Vector3,
 } from 'three'
 import type { Trajectories } from './ephemeris'
-import { disposeObject, EARTH_RADIUS_KM, OBLIQUITY_J2000_RAD } from './three-util'
+import { disposeObject } from '../core/util'
+import { EARTH_RADIUS_KM, OBLIQUITY_J2000_RAD } from './frames'
 
 export const DEBUG_COLORS = {
   /** Earth's spin axis + equator, from the live ephemeris orientation. */

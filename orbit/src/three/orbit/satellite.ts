@@ -16,7 +16,7 @@ import {
   type Vector3,
 } from 'three'
 import { osculatingOrbitPoints } from './orbit-math'
-import { disposeObject, setLinePositions } from './three-util'
+import { disposeObject, setLinePositions } from '../core/util'
 
 export interface SatelliteStyle {
   color: number | string

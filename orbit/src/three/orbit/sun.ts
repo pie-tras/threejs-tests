@@ -7,7 +7,7 @@ import {
   SphereGeometry,
   Vector3,
 } from 'three'
-import { disposeObject } from './three-util'
+import { disposeObject } from '../core/util'
 
 export const SUN_RADIUS_KM = 695_700
 

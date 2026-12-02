@@ -1,0 +1,60 @@
+import { computed, markRaw, ref, shallowRef } from 'vue'
+import { EphemerisCache, HttpEphemerisSource } from '../three/orbit/ephemeris'
+import { OemClient, type OemSummary } from '../three/orbit/oem-client'
+import type { CameraUp, EphemerisStatus, SatelliteSpec } from '../three/orbit/orbit-view'
+import { SimClock } from '../three/orbit/sim-clock'
+
+/** Satellite colours, assigned by OEM list order. */
+export const SAT_COLORS = ['#ff5252', '#40c4ff', '#69f0ae', '#ffd740', '#e040fb', '#ff9100']
+
+/**
+ * Orbit test-app state shared by every orbit pane and panel (module singleton).
+ *
+ * The clock, ephemeris cache and OEM client are markRaw: views poll / call them,
+ * and Vue must not proxy them. Nothing here changes per clock tick (ticking text
+ * lives in ClockText / OemCoverage) so components reading it don't re-render every
+ * frame.
+ */
+function createOrbitWorkspace() {
+  const clock = markRaw(new SimClock())
+  const ephemeris = markRaw(new EphemerisCache(new HttpEphemerisSource('/api')))
+  const oemClient = markRaw(new OemClient('/api'))
+
+  const ephemerisStatus = shallowRef<EphemerisStatus>({ state: 'idle' })
+  const debug = ref(false)
+  const cameraUp = ref<CameraUp>('ecliptic')
+
+  const oems = ref<OemSummary[]>([])
+  const oemError = ref('')
+  const satellites = computed<SatelliteSpec[]>(() =>
+    oems.value.map((summary, i) => ({ summary, color: SAT_COLORS[i % SAT_COLORS.length]! })),
+  )
+
+  async function refreshOems() {
+    try {
+      oems.value = await oemClient.list()
+      oemError.value = ''
+    } catch (e) {
+      oemError.value = `Could not list OEMs: ${e instanceof Error ? e.message : e}`
+    }
+  }
+
+  return {
+    clock,
+    ephemeris,
+    oemClient,
+    ephemerisStatus,
+    debug,
+    cameraUp,
+    oems,
+    oemError,
+    satellites,
+    refreshOems,
+  }
+}
+
+let workspace: ReturnType<typeof createOrbitWorkspace> | null = null
+
+export function useOrbitWorkspace() {
+  return (workspace ??= createOrbitWorkspace())
+}

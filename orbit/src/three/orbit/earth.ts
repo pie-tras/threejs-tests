@@ -1,6 +1,7 @@
 import { Group, Mesh, SphereGeometry, type Quaternion } from 'three'
-import { applyColorMap, createEarthDayMaterial, loadColorTexture } from './three-mat'
-import { disposeObject, EARTH_RADIUS_KM } from './three-util'
+import { applyColorMap, createEarthDayMaterial, loadColorTexture } from './materials'
+import { disposeObject } from '../core/util'
+import { EARTH_RADIUS_KM } from './frames'
 
 export interface EarthOptions {
   /** URL of the equirectangular day texture. */

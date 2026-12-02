@@ -6,7 +6,7 @@ import {
   type Quaternion,
   type Vector3,
 } from 'three'
-import { disposeObject } from './three-util'
+import { disposeObject } from '../core/util'
 
 /** IAU mean lunar radius. */
 export const MOON_RADIUS_KM = 1737.4

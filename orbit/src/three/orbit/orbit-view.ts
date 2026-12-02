@@ -1,17 +1,16 @@
-import { AmbientLight, Color, PerspectiveCamera, Scene, Vector3 } from 'three'
+import { AmbientLight, PerspectiveCamera, Vector3 } from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { createEphemerisState, type EphemerisCache } from './ephemeris'
 import type { OemClient, OemSummary } from './oem-client'
 import { propagateKepler } from './orbit-math'
 import { SatelliteTrack } from './satellite-track'
-import { DebugOverlay, EARTH_ARC_HALF_SPAN_MS } from './three-debug'
-import { Earth } from './three-earth'
-import { Moon } from './three-moon'
-import { Satellite } from './three-satellite'
-import { Sun } from './three-sun'
-import { StatsOverlay } from './three-stats'
-import { EARTH_RADIUS_KM, ECLIPTIC_POLE, J2000_POLE } from './three-util'
-import { Viewport, type ViewportOptions } from './three-viewport'
+import { DebugOverlay, EARTH_ARC_HALF_SPAN_MS } from './debug-overlay'
+import { Earth } from './earth'
+import { Moon } from './moon'
+import { Satellite } from './satellite'
+import { Sun } from './sun'
+import { SceneView, type SceneViewOptions } from '../core/scene-view'
+import { EARTH_RADIUS_KM, ECLIPTIC_POLE, J2000_POLE } from './frames'
 
 /**
  * Depth range. Everything real is drawn at true scale and position; only the Sun is
@@ -52,10 +51,9 @@ const CONTROL_SETTINGS = {
   maxDistance: MAX_CAMERA_DISTANCE_KM,
 } satisfies Partial<OrbitControls>
 
-export interface OrbitRendererOptions extends ViewportOptions {
+export interface OrbitViewOptions extends SceneViewOptions {
   /** Base URL for texture assets, e.g. `${import.meta.env.BASE_URL}textures/`. */
   textureBaseUrl: string
-  background?: number
   /** Ephemeris data; may be shared between renderers. Without it Earth stays unrotated. */
   ephemeris?: EphemerisCache
   /** Called when ephemeris availability for the current time changes. */
@@ -69,8 +67,6 @@ export interface OrbitRendererOptions extends ViewportOptions {
    * SimClock). Without one, time only changes via `setTime`.
    */
   timeSource?: TimeSource
-  /** Show the performance overlay (Stats + renderer.info) in the view's corners. */
-  stats?: boolean
   /** Which pole is "up" on screen. View-only; the world frame stays EME2000. Default 'ecliptic'. */
   cameraUp?: CameraUp
 }
@@ -119,28 +115,26 @@ export type EphemerisStatus =
   | { state: 'error'; message: string }
 
 /**
- * Framework-agnostic entry point: give it a sized container element, call
- * `dispose()` when done. Hosts (Vue, React, plain DOM) wrap only this class.
+ * Orbit scene: Earth, Moon, Sun and OEM spacecraft over time. Give it a sized
+ * container element; call `dispose()` when done (see SceneView).
  *
  * World frame: EME2000, Earth-centred, km, Z-up (see ephemeris.ts). OEM states in
  * EME2000 can be added to `scene` directly.
  *
  * Composition:
- *   Viewport — renderer, canvas sizing, on-demand render loop
+ *   SceneView — viewport (renderer, sizing, on-demand loop), stats, lifecycle
  *   Earth    — globe in its body-fixed frame, oriented by the ephemeris
  *   Moon     — physical sphere at its true position/orientation, lit by the Sun
  *   Sun      — angular-size-correct sphere + directional light along Sun→Earth
  *   OrbitControls — camera interaction around the Earth's centre, about `cameraUp`
- *   DebugOverlay / StatsOverlay — optional frame axes and performance readouts
+ *   DebugOverlay — optional frame axes, ecliptic, Moon orbit, Earth orbit arc
  *
- * Time is pushed in with `setTime(utcMs)`; the renderer owns no clock.
+ * Time comes from `setTime(utcMs)` or a polled `timeSource`; the view owns no clock.
  */
-export class OrbitRenderer {
-  readonly viewport: Viewport
-  readonly scene = new Scene()
-  readonly camera: PerspectiveCamera
+export class OrbitView extends SceneView<PerspectiveCamera> {
   /** Rebuilt when the camera's up axis changes (OrbitControls caches `camera.up`). */
   controls: OrbitControls
+  private unbindControls: () => void
   readonly earth: Earth
   readonly sun: Sun
   readonly moon: Moon
@@ -150,31 +144,26 @@ export class OrbitRenderer {
   /** Last whole second the ephemeris prefetch check ran for. */
   private prefetchSecond = NaN
   readonly debugOverlay: DebugOverlay
-  readonly statsOverlay: StatsOverlay
 
-  private readonly unsubscribers: Array<() => void> = []
   private readonly ephemeris: EphemerisCache | undefined
   private readonly onEphemerisStatus: ((status: EphemerisStatus) => void) | undefined
   private readonly ephemerisState = createEphemerisState()
   private status: EphemerisStatus = { state: 'idle' }
   private timeMs = NaN
-  private disposed = false
   private cameraUp: CameraUp
   private trajectoryPending = false
   private trajectoryFailedAt = -Infinity
 
-  constructor(container: HTMLElement, options: OrbitRendererOptions) {
-    this.viewport = new Viewport(container, options)
+  constructor(container: HTMLElement, options: OrbitViewOptions) {
+    super(container, new PerspectiveCamera(45, 1, CAMERA_NEAR_KM, CAMERA_FAR_KM), options)
     const { renderer } = this.viewport
 
-    if (!options.alpha) this.scene.background = new Color(options.background ?? 0x000000)
-
-    this.camera = new PerspectiveCamera(45, 1, CAMERA_NEAR_KM, CAMERA_FAR_KM)
     this.camera.position.set(EARTH_RADIUS_KM * 3.2, EARTH_RADIUS_KM * 1.2, EARTH_RADIUS_KM * 1.2)
     this.cameraUp = options.cameraUp ?? 'ecliptic'
     this.camera.up.copy(upVector(this.cameraUp)) // must be set before OrbitControls is built
     this.camera.lookAt(0, 0, 0)
     this.controls = this.createControls()
+    this.unbindControls = this.bindControls(this.controls)
 
     this.earth = new Earth({
       dayTextureUrl: joinUrl(options.textureBaseUrl, 'day3600x1800.jpg'),
@@ -183,7 +172,7 @@ export class OrbitRenderer {
     this.scene.add(this.earth.object)
     this.earth.ready.then(
       () => this.viewport.requestRender(),
-      (err: unknown) => console.error('[OrbitRenderer] failed to load Earth texture', err),
+      (err: unknown) => console.error('[OrbitView] failed to load Earth texture', err),
     )
 
     this.sun = new Sun({ renderDistanceKm: SUN_RENDER_DISTANCE_KM })
@@ -203,25 +192,27 @@ export class OrbitRenderer {
 
     this.oemClient = options.oemClient
 
-    this.statsOverlay = new StatsOverlay(this.viewport, container)
-    this.statsOverlay.setVisible(options.stats ?? false)
-
-    // Damping glides happen only here: update() returns true while the camera is
-    // still moving. (Input-driven changes are caught by the 'change' listener.)
-    this.unsubscribers.push(this.viewport.onFrame((dt) => this.controls.update(dt)))
+    // Components own GPU resources outside the scene graph's reach (shared
+    // textures, debug body group parented to Earth), so dispose them explicitly.
+    this.onDispose(() => {
+      this.earth.dispose()
+      this.sun.dispose()
+      this.moon.dispose()
+      this.satellites.forEach((s) => s.view.dispose())
+      this.satellites.clear()
+      this.debugOverlay.dispose()
+    })
 
     // Poll the time source each frame. A paused clock returns the same time, so
     // nothing changes and nothing is redrawn; while playing, motion is smooth
     // (satellites interpolate between API samples on the frontend).
     this.timeSource = options.timeSource ?? null
-    this.unsubscribers.push(
+    this.onDispose(
       this.viewport.onFrame(() => {
         const t = this.timeSource?.now()
         if (t !== undefined && t !== this.timeMs) this.setTime(t)
       }),
     )
-
-    this.viewport.setView(this.scene, this.camera)
   }
 
   /**
@@ -277,7 +268,7 @@ export class OrbitRenderer {
    */
   setSatellites(specs: readonly SatelliteSpec[]): void {
     const client = this.oemClient
-    if (!client) throw new Error('OrbitRenderer: setSatellites needs the oemClient option')
+    if (!client) throw new Error('OrbitView: setSatellites needs the oemClient option')
     const wanted = new Map(specs.map((s) => [s.summary.key, s]))
 
     for (const [key, entry] of this.satellites) {
@@ -308,37 +299,20 @@ export class OrbitRenderer {
     if (up === this.cameraUp) return
     this.cameraUp = up
     const target = this.controls.target.clone()
-    this.controls.dispose()
+    this.unbindControls() // also disposes the old controls
     this.camera.up.copy(upVector(up))
     this.camera.lookAt(target)
     this.controls = this.createControls()
+    this.unbindControls = this.bindControls(this.controls)
     this.controls.target.copy(target)
     this.controls.update()
     this.viewport.requestRender()
-  }
-
-  setStats(enabled: boolean): void {
-    this.statsOverlay.setVisible(enabled)
   }
 
   setDebug(enabled: boolean): void {
     this.debugOverlay.setVisible(enabled)
     this.updateDebugPaths()
     this.viewport.requestRender()
-  }
-
-  dispose(): void {
-    this.disposed = true
-    this.unsubscribers.forEach((u) => u())
-    this.controls.dispose()
-    this.earth.dispose()
-    this.sun.dispose()
-    this.moon.dispose()
-    this.satellites.forEach((s) => s.view.dispose())
-    this.satellites.clear()
-    this.debugOverlay.dispose()
-    this.statsOverlay.dispose()
-    this.viewport.dispose()
   }
 
   private applyEphemeris(): void {
@@ -420,7 +394,7 @@ export class OrbitRenderer {
         },
         (err: unknown) => {
           entry.pendingLoad = false
-          console.warn(`[OrbitRenderer] failed to load states for OEM ${track.key}`, err)
+          console.warn(`[OrbitView] failed to load states for OEM ${track.key}`, err)
         },
       )
   }
@@ -454,7 +428,7 @@ export class OrbitRenderer {
         },
         (err: unknown) => {
           this.trajectoryFailedAt = performance.now()
-          console.warn('[OrbitRenderer] failed to load debug trajectories', err)
+          console.warn('[OrbitView] failed to load debug trajectories', err)
         },
       )
       .finally(() => {
@@ -465,12 +439,6 @@ export class OrbitRenderer {
   private createControls(): OrbitControls {
     const controls = new OrbitControls(this.camera, this.viewport.canvas)
     Object.assign(controls, CONTROL_SETTINGS)
-    // Input handlers (wheel, drag, keys) call controls.update() synchronously and emit
-    // 'change'. That update also records the "last position", so the frame loop's
-    // update() returns false for it — wheel zoom in particular is undamped and would
-    // never be drawn without this listener. A disposed instance no longer receives
-    // input, so its listener simply goes quiet when the controls are rebuilt.
-    controls.addEventListener('change', () => this.viewport.requestRender())
     return controls
   }
 
