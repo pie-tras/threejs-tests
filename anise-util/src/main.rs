@@ -24,6 +24,14 @@
 //!   GET    /oem/<key>                             summary
 //!   DELETE /oem/<key>
 //!   GET    /oem/<key>/states?start&end&step       interpolated states (default step 30 s)
+//!   GET    /image                                 list uploaded images
+//!   POST   /image/<key>?name=  (body: image file) decode + compute stats (PNG/JPEG/TIFF,
+//!                                                 8/16-bit and float)
+//!   GET    /image/<key>                           summary (size, channels, sample type, timings)
+//!   GET    /image/<key>/stats                     statistics (frontend `ImageStats` shape)
+//!   GET    /image/<key>/data                      raw samples, little-endian, interleaved,
+//!                                                 row 0 = top (gzip if accepted)
+//!   DELETE /image/<key>
 //!
 //! Usage:
 //!   cargo run --release -- serve [port]   # default 8787
@@ -31,15 +39,17 @@
 
 mod check;
 mod ephemeris;
+mod image_store;
 mod oem;
 
 use std::collections::HashMap;
-use std::io::Read;
+use std::io::{Read, Write};
 
 use serde_json::{Value, json};
 use tiny_http::{Header, Method, Request, Response, Server};
 
 use ephemeris::{MAX_SAMPLES, SolarSystem};
+use image_store::{ImageStore, MAX_IMAGE_BYTES};
 use oem::{MAX_OEM_BYTES, OemStore};
 
 const DEFAULT_PORT: u16 = 8787;
@@ -70,6 +80,7 @@ fn main() {
 struct App {
     sys: SolarSystem,
     oems: OemStore,
+    images: ImageStore,
 }
 
 type Reply = (u16, Value);
@@ -78,15 +89,23 @@ fn serve(port: u16) -> Result<(), String> {
     let mut app = App {
         sys: SolarSystem::load()?,
         oems: OemStore::default(),
+        images: ImageStore::default(),
     };
     let server = Server::http(("127.0.0.1", port)).map_err(|e| e.to_string())?;
     eprintln!("Ephemeris API on http://127.0.0.1:{port} (see main.rs for endpoints)");
 
     for mut request in server.incoming_requests() {
-        let (status, body) = handle(&mut app, &mut request);
-        let response = Response::from_string(body.to_string())
-            .with_status_code(status)
-            .with_header(header("Content-Type", "application/json"))
+        // Binary routes first; everything else is JSON.
+        let response = match binary_response(&app, &request) {
+            Some(r) => r,
+            None => {
+                let (status, body) = handle(&mut app, &mut request);
+                Response::from_data(body.to_string().into_bytes())
+                    .with_status_code(status)
+                    .with_header(header("Content-Type", "application/json"))
+            }
+        };
+        let response = response
             .with_header(header("Access-Control-Allow-Origin", "*"))
             .with_header(header(
                 "Access-Control-Allow-Methods",
@@ -121,13 +140,13 @@ fn handle(app: &mut App, request: &mut Request) -> Reply {
         },
         (Method::Get, ["oem", key]) => match app.oems.summary(key) {
             Some(s) => (200, s),
-            None => not_found(key),
+            None => not_found("OEM", key),
         },
         (Method::Delete, ["oem", key]) => {
             if app.oems.remove(key) {
                 (200, json!({ "deleted": key }))
             } else {
-                not_found(key)
+                not_found("OEM", key)
             }
         }
         (Method::Get, ["oem", key, "states"]) => {
@@ -139,11 +158,38 @@ fn handle(app: &mut App, request: &mut Request) -> Reply {
             })();
             match result {
                 Ok(Some(v)) => (200, v),
-                Ok(None) => not_found(key),
+                Ok(None) => not_found("OEM", key),
                 Err(e) => (400, json!({ "error": e })),
             }
         }
-        (_, ["health" | "ephemeris" | "oem", ..]) => {
+        (Method::Get, ["image"]) => (200, app.images.list()),
+        (Method::Post, ["image", key]) => match read_bytes(request, MAX_IMAGE_BYTES) {
+            Ok(bytes) => {
+                let name = q.get("name").map(|n| percent_decode(n));
+                match app.images.insert(key, name.as_deref(), &bytes) {
+                    Ok(summary) => (201, summary),
+                    Err(e) => (400, json!({ "error": e })),
+                }
+            }
+            Err(e) => (400, json!({ "error": e })),
+        },
+        (Method::Get, ["image", key]) => match app.images.summary(key) {
+            Some(s) => (200, s),
+            None => not_found("image", key),
+        },
+        (Method::Get, ["image", key, "stats"]) => match app.images.stats(key) {
+            Some(s) => (200, s),
+            None => not_found("image", key),
+        },
+        (Method::Get, ["image", key, "data"]) => not_found("image", key), // binary_response handles hits
+        (Method::Delete, ["image", key]) => {
+            if app.images.remove(key) {
+                (200, json!({ "deleted": key }))
+            } else {
+                not_found("image", key)
+            }
+        }
+        (_, ["health" | "ephemeris" | "oem" | "image", ..]) => {
             (405, json!({ "error": "method not allowed" }))
         }
         _ => (404, json!({ "error": "not found" })),
@@ -157,8 +203,82 @@ fn reply(result: Result<Value, String>) -> Reply {
     }
 }
 
-fn not_found(key: &str) -> Reply {
-    (404, json!({ "error": format!("no OEM with key `{key}`") }))
+fn not_found(kind: &str, key: &str) -> Reply {
+    (
+        404,
+        json!({ "error": format!("no {kind} with key `{key}`") }),
+    )
+}
+
+/// GET /image/<key>/data: raw samples, gzip-compressed when the client accepts it
+/// (samples compress well and this is the bulk of the transfer).
+fn binary_response(app: &App, request: &Request) -> Option<Response<std::io::Cursor<Vec<u8>>>> {
+    if *request.method() != Method::Get {
+        return None;
+    }
+    let url = request.url();
+    let path = url.split_once('?').map_or(url, |(p, _)| p);
+    let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
+    let ["image", key, "data"] = segments.as_slice() else {
+        return None;
+    };
+    let samples = app.images.samples(key)?;
+    let raw = samples.to_le_bytes();
+    let gzip = request
+        .headers()
+        .iter()
+        .any(|h| h.field.equiv("Accept-Encoding") && h.value.as_str().contains("gzip"));
+    let response = if gzip {
+        let mut enc = flate2::write::GzEncoder::new(
+            Vec::with_capacity(raw.len() / 2),
+            flate2::Compression::fast(),
+        );
+        enc.write_all(&raw).ok()?;
+        Response::from_data(enc.finish().ok()?).with_header(header("Content-Encoding", "gzip"))
+    } else {
+        Response::from_data(raw)
+    };
+    Some(response.with_header(header("Content-Type", "application/octet-stream")))
+}
+
+fn read_bytes(request: &mut Request, limit: usize) -> Result<Vec<u8>, String> {
+    if request.body_length().is_some_and(|n| n > limit) {
+        return Err(format!("body larger than {limit} bytes"));
+    }
+    let mut bytes = Vec::new();
+    request
+        .as_reader()
+        .take(limit as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("could not read body: {e}"))?;
+    if bytes.len() > limit {
+        return Err(format!("body larger than {limit} bytes"));
+    }
+    Ok(bytes)
+}
+
+/// Minimal %XX / '+' decoding for query values (invalid escapes are kept as-is).
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = (b[i] == b'%' && i + 2 < b.len())
+            .then(|| std::str::from_utf8(&b[i + 1..i + 3]).ok())
+            .flatten()
+            .and_then(|h| u8::from_str_radix(h, 16).ok());
+        match (hex, b[i]) {
+            (Some(v), _) => {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+            (None, b'+') => out.push(b' '),
+            (None, c) => out.push(c),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn read_body(request: &mut Request) -> Result<String, String> {

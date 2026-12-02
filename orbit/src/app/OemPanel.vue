@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { sanitizeOemKey, type OemSummary } from '../three/orbit/oem-client'
+import { sanitizeKey } from '../three/keys'
+import type { OemSummary } from '../three/orbit/oem-client'
 import OemCoverage from './OemCoverage.vue'
 import { SAT_COLORS, useOrbitWorkspace } from './orbit-workspace'
 import { formatUtc } from './time-format'
@@ -16,14 +17,17 @@ onMounted(ws.refreshOems)
 function onFile(e: Event) {
   const f = (e.target as HTMLInputElement).files?.[0] ?? null
   file.value = f
-  if (f && !key.value) key.value = sanitizeOemKey(f.name)
+  if (f && !key.value) key.value = sanitizeKey(f.name, 'oem')
 }
 
 async function upload() {
   if (!file.value) return
   busy.value = true
   try {
-    await ws.oemClient.upload(sanitizeOemKey(key.value || file.value.name), await file.value.text())
+    await ws.oemClient.upload(
+      sanitizeKey(key.value || file.value.name, 'oem'),
+      await file.value.text(),
+    )
     key.value = ''
     await ws.refreshOems()
   } catch (e) {

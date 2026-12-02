@@ -1,17 +1,29 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { percentile } from '../three/image/image-stats'
 import {
   AUTO_STRETCH_PRESETS,
   autoStretch,
+  tidyValue,
   type AutoStretchPreset,
   type CurveKind,
 } from '../three/image/stretch'
 import HistogramPlot from './HistogramPlot.vue'
-import { IMAGE_SAMPLES, useImageWorkspace } from './image-workspace'
+import { IMAGE_SAMPLES, useImageWorkspace, type SampleId } from './image-workspace'
 
 const ws = useImageWorkspace()
-const sample = ref<(typeof IMAGE_SAMPLES)[number]['id']>('day')
+const sample = ref<SampleId>('day')
+const serverKey = ref('')
+onMounted(ws.refreshServerImages)
+
+const timingText = computed(() => {
+  const t = ws.timings.value
+  if (!t) return ''
+  const ms = (v: number) => `${Math.round(v)} ms`
+  return t.source === 'server'
+    ? `Server: decode ${ms(t.serverDecodeMs ?? 0)}, stats ${ms(t.serverStatsMs ?? 0)} · UI stats 0 ms · ready in ${ms(t.totalMs)}`
+    : `Browser: UI-thread stats ${ms(t.uiStatsMs)} · ready in ${ms(t.totalMs)}`
+})
 const logScale = ref(true)
 
 const CURVES: { id: CurveKind; label: string }[] = [
@@ -42,32 +54,57 @@ function onFile(e: Event) {
   if (f) ws.loadFile(f)
 }
 
-/** Round a black / white value to something readable at the data's precision. */
+/** Round a dragged black / white value to the data's precision. */
 function tidy(v: number): number {
-  const img = ws.image.value
-  if (!img || !Number.isFinite(v)) return v
-  if (!(img.data instanceof Float32Array)) return Math.round(v * 100) / 100
-  return Number(v.toPrecision(6))
+  return ws.image.value ? tidyValue(ws.image.value, v) : v
 }
 
 function applyPreset(p: AutoStretchPreset) {
   if (!ws.image.value || !ws.stats.value || !ws.stretch.value) return
-  const { black, white } = autoStretch(ws.image.value, ws.stats.value, p)
-  Object.assign(ws.stretch.value, { black: tidy(black), white: tidy(white) })
+  Object.assign(ws.stretch.value, autoStretch(ws.image.value, ws.stats.value, p))
 }
 </script>
 
 <template>
   <section class="panel">
     <h3>Image</h3>
+    <div class="row source" role="radiogroup" aria-label="Statistics source">
+      Stats:
+      <label><input v-model="ws.source.value" type="radio" value="server" /> Server</label>
+      <label><input v-model="ws.source.value" type="radio" value="browser" /> Browser</label>
+    </div>
     <div class="row">
       <select v-model="sample" aria-label="Sample image">
         <option v-for="s in IMAGE_SAMPLES" :key="s.id" :value="s.id">{{ s.label }}</option>
       </select>
       <button :disabled="ws.loading.value" @click="ws.loadSample(sample)">Load sample</button>
     </div>
-    <input type="file" accept="image/*" aria-label="Open image" @change="onFile" />
+    <input
+      type="file"
+      :accept="ws.source.value === 'server' ? 'image/*,.tif,.tiff' : 'image/*'"
+      aria-label="Open image"
+      @change="onFile"
+    />
+    <div v-if="ws.source.value === 'server' && ws.serverImages.value.length" class="row">
+      <select v-model="serverKey" aria-label="Images on the server">
+        <option value="" disabled>On server…</option>
+        <option v-for="i in ws.serverImages.value" :key="i.key" :value="i.key">
+          {{ i.key }} ({{ i.width }}×{{ i.height }} {{ i.sampleType }})
+        </option>
+      </select>
+      <button :disabled="!serverKey || ws.loading.value" @click="ws.openServer(serverKey)">
+        Open
+      </button>
+      <button
+        :disabled="!serverKey"
+        @click="ws.removeServer(serverKey).then(() => (serverKey = ''))"
+      >
+        Delete
+      </button>
+    </div>
+    <p v-if="ws.loading.value" class="muted">Loading…</p>
     <p v-if="ws.error.value" class="error">{{ ws.error.value }}</p>
+    <p v-if="timingText" class="muted timing">{{ timingText }}</p>
 
     <template v-if="ws.image.value && ws.stats.value && ws.stretch.value">
       <p class="muted">
@@ -131,28 +168,30 @@ function applyPreset(p: AutoStretchPreset) {
       </div>
 
       <h4>Statistics</h4>
-      <table>
-        <thead>
-          <tr>
-            <th />
-            <th>min</th>
-            <th>max</th>
-            <th>mean</th>
-            <th>σ</th>
-            <th>median</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="(s, c) in ws.stats.value.channels" :key="c">
-            <th>{{ channelNames[c] }}</th>
-            <td>{{ fmt(s.min) }}</td>
-            <td>{{ fmt(s.max) }}</td>
-            <td>{{ fmt(s.mean) }}</td>
-            <td>{{ fmt(s.std) }}</td>
-            <td>{{ fmt(percentile(s, 0.5)) }}</td>
-          </tr>
-        </tbody>
-      </table>
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th />
+              <th>min</th>
+              <th>max</th>
+              <th>mean</th>
+              <th>σ</th>
+              <th>median</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="(s, c) in ws.stats.value.channels" :key="c">
+              <th>{{ channelNames[c] }}</th>
+              <td>{{ fmt(s.min) }}</td>
+              <td>{{ fmt(s.max) }}</td>
+              <td>{{ fmt(s.mean) }}</td>
+              <td>{{ fmt(s.std) }}</td>
+              <td>{{ fmt(percentile(s, 0.5)) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
 
       <h4>Pixel</h4>
       <p v-if="ws.hover.value" class="pixel">
@@ -187,6 +226,12 @@ h4 {
   align-items: center;
   flex-wrap: wrap;
 }
+.source label {
+  font-weight: normal;
+}
+.timing {
+  font-size: 0.85em;
+}
 .presets button {
   font-size: 0.85em;
 }
@@ -212,6 +257,9 @@ h4 {
 }
 .inline {
   font-weight: normal;
+}
+.table-scroll {
+  overflow-x: auto;
 }
 table {
   border-collapse: collapse;

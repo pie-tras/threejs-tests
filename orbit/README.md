@@ -31,7 +31,20 @@ or RGB). Display = curve((x − black) / (white − black)) ^ (1/γ), with black
 as shader uniforms and the curve as a 1024-entry LUT (linear, sqrt, log, asinh,
 histogram equalisation — a custom curve editor would just write the LUT).
 Statistics (per-channel histograms, min/max/mean/σ, percentiles) are computed once
-on the CPU and shared by every view of the image.
+and shared by every view of the image — either:
+
+- **on the server** (default): the image is uploaded once to `anise-util`
+  (`POST /image/<key>`), which decodes it (PNG/JPEG/TIFF incl. 16-bit and float,
+  which browsers can't decode), computes the stats and serves them
+  (`GET /image/<key>/stats`, same `ImageStats` shape and binning as the frontend —
+  identical results for the same samples) plus raw samples
+  (`GET /image/<key>/data`, little-endian, gzip). The UI thread does no statistics
+  work; or
+- **in the browser** (toggle in the image panel): browser decode (8-bit only) and
+  stats on the UI thread, for comparison / offline use.
+
+JPEG decoders aren't bit-exact, so for JPEGs the two paths can differ by a level on
+a fraction of a percent of pixels; lossless formats match exactly.
 
 
 ## Running with ephemeris data

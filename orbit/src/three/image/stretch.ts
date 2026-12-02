@@ -64,7 +64,18 @@ export function autoStretch(
       break
   }
   if (!(white > black)) white = black + (s.binWidth || 1)
-  return { black, white }
+  return { black: tidyValue(img, black), white: tidyValue(img, white) }
+}
+
+/**
+ * Round a black / white value to something readable at the data's precision:
+ * hundredths for integer samples (percentiles interpolate within a level), six
+ * significant digits for float data.
+ */
+export function tidyValue(img: RasterImage, v: number): number {
+  if (!Number.isFinite(v)) return v
+  if (!(img.data instanceof Float32Array)) return Math.round(v * 100) / 100
+  return Number(v.toPrecision(6))
 }
 
 /**
