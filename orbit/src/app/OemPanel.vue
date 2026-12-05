@@ -2,6 +2,7 @@
 import { onMounted, ref } from 'vue'
 import { sanitizeOemKey, type OemSummary } from '../three/orbit/oem-client'
 import OemCoverage from './OemCoverage.vue'
+import { describeError } from './errors'
 import { SAT_COLORS, useOrbitWorkspace } from './orbit-workspace'
 import { formatUtc } from './time-format'
 
@@ -11,38 +12,40 @@ const file = ref<File | null>(null)
 const key = ref('')
 const busy = ref(false)
 
-onMounted(ws.refreshOems)
+onMounted(() => void ws.refreshOems())
 
-function onFile(e: Event) {
-  const f = (e.target as HTMLInputElement).files?.[0] ?? null
+function onFile(e: Event): void {
+  const input = e.currentTarget
+  const f = (input instanceof HTMLInputElement ? input.files?.[0] : undefined) ?? null
   file.value = f
-  if (f && !key.value) key.value = sanitizeOemKey(f.name)
+  if (f && key.value === '') key.value = sanitizeOemKey(f.name)
 }
 
-async function upload() {
+async function upload(): Promise<void> {
   if (!file.value) return
   busy.value = true
   try {
-    await ws.oemClient.upload(sanitizeOemKey(key.value || file.value.name), await file.value.text())
+    const name = key.value !== '' ? key.value : file.value.name
+    await ws.oemClient.upload(sanitizeOemKey(name), await file.value.text())
     key.value = ''
     await ws.refreshOems()
   } catch (e) {
-    ws.oemError.value = `Upload failed: ${e instanceof Error ? e.message : e}`
+    ws.oemError.value = `Upload failed: ${describeError(e)}`
   } finally {
     busy.value = false
   }
 }
 
-async function remove(k: string) {
+async function remove(k: string): Promise<void> {
   try {
     await ws.oemClient.remove(k)
   } catch (e) {
-    ws.oemError.value = `Remove failed: ${e instanceof Error ? e.message : e}`
+    ws.oemError.value = `Remove failed: ${describeError(e)}`
   }
   await ws.refreshOems()
 }
 
-function goTo(o: OemSummary) {
+function goTo(o: OemSummary): void {
   ws.clock.set(o.startMs)
 }
 </script>

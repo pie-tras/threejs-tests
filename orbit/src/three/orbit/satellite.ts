@@ -171,7 +171,8 @@ function discTexture(): Texture {
   const size = 64
   const canvas = document.createElement('canvas')
   canvas.width = canvas.height = size
-  const ctx = canvas.getContext('2d')!
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('2D canvas unavailable for the satellite marker sprite')
   ctx.fillStyle = '#fff'
   ctx.beginPath()
   ctx.arc(size / 2, size / 2, size / 2 - 2, 0, Math.PI * 2)

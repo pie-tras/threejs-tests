@@ -24,8 +24,13 @@ const CHANNEL_LINE = ['rgba(255,110,110,0.9)', 'rgba(110,230,110,0.9)', 'rgba(12
 
 let ro: ResizeObserver | null = null
 onMounted(() => {
-  ro = new ResizeObserver(([e]) => (width.value = Math.floor(e!.contentRect.width)))
-  ro.observe(canvas.value!.parentElement!)
+  const parent = canvas.value?.parentElement
+  if (!parent) return
+  ro = new ResizeObserver((entries) => {
+    const entry = entries[0]
+    if (entry) width.value = Math.floor(entry.contentRect.width)
+  })
+  ro.observe(parent)
 })
 onBeforeUnmount(() => ro?.disconnect())
 
@@ -36,21 +41,22 @@ function range(): [number, number] {
   const hi = Math.max(c.max, props.stretch.white)
   return hi > lo ? [lo, hi] : [lo, lo + 1]
 }
-const toX = (v: number, [lo, hi]: [number, number], w: number) =>
+const toX = (v: number, [lo, hi]: [number, number], w: number): number =>
   PAD + ((v - lo) / (hi - lo)) * (w - 2 * PAD)
-const fromX = (x: number, [lo, hi]: [number, number], w: number) =>
+const fromX = (x: number, [lo, hi]: [number, number], w: number): number =>
   lo + ((x - PAD) / (w - 2 * PAD)) * (hi - lo)
 
-function draw() {
+function draw(): void {
   const el = canvas.value
   const w = width.value
   if (!el || w <= 0) return
-  const dpr = window.devicePixelRatio || 1
+  const ctx = el.getContext('2d')
+  if (!ctx) return
+  const dpr = window.devicePixelRatio > 0 ? window.devicePixelRatio : 1
   el.width = Math.round(w * dpr)
   el.height = Math.round(HEIGHT * dpr)
   el.style.width = `${w}px`
   el.style.height = `${HEIGHT}px`
-  const ctx = el.getContext('2d')!
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
   ctx.clearRect(0, 0, w, HEIGHT)
   ctx.fillStyle = '#0b0b0b'
@@ -58,7 +64,7 @@ function draw() {
 
   const r = range()
   const plotH = HEIGHT - 2 * PAD
-  const scale = (n: number) => (props.logScale ? Math.log1p(n) : n)
+  const scale = (n: number): number => (props.logScale ? Math.log1p(n) : n)
 
   // Each channel as a filled step outline: bin i spans its true x extent, so any bin
   // count (256 for 8-bit, up to 4096 for 16-bit / float) draws without gaps.
@@ -120,26 +126,28 @@ onMounted(draw)
 
 // Drag the nearer handle.
 let dragging: 'black' | 'white' | null = null
-function pointerValue(e: PointerEvent) {
-  const rect = canvas.value!.getBoundingClientRect()
-  return fromX(e.clientX - rect.left, range(), width.value)
+function pointerValue(el: HTMLCanvasElement, e: PointerEvent): number {
+  return fromX(e.clientX - el.getBoundingClientRect().left, range(), width.value)
 }
-function onDown(e: PointerEvent) {
+function onDown(e: PointerEvent): void {
+  const el = canvas.value
+  if (!el) return
   const r = range()
-  const x = e.clientX - canvas.value!.getBoundingClientRect().left
+  const x = e.clientX - el.getBoundingClientRect().left
   const db = Math.abs(x - toX(props.stretch.black, r, width.value))
   const dw = Math.abs(x - toX(props.stretch.white, r, width.value))
   dragging = db <= dw ? 'black' : 'white'
-  canvas.value!.setPointerCapture(e.pointerId)
+  el.setPointerCapture(e.pointerId)
   onMove(e)
 }
-function onMove(e: PointerEvent) {
-  if (!dragging) return
-  const v = pointerValue(e)
+function onMove(e: PointerEvent): void {
+  const el = canvas.value
+  if (dragging === null || !el) return
+  const v = pointerValue(el, e)
   if (dragging === 'black') emit('update:black', Math.min(v, props.stretch.white))
   else emit('update:white', Math.max(v, props.stretch.black))
 }
-function onUp() {
+function onUp(): void {
   dragging = null
 }
 </script>

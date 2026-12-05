@@ -139,7 +139,7 @@ export class SimClock {
     this.timer = setTimeout(this.onTimer, delay)
   }
 
-  private onTimer = (): void => {
+  private readonly onTimer = (): void => {
     this.timer = null
     // Timers never fire early by spec, but Date.now() can lag performance timers by
     // a millisecond; emit() ignores a repeat second and reschedule() re-targets.

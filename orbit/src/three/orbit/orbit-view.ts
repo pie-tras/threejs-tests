@@ -51,24 +51,26 @@ const CONTROL_SETTINGS = {
   maxDistance: MAX_CAMERA_DISTANCE_KM,
 } satisfies Partial<OrbitControls>
 
+// Optional fields accept an explicit `undefined` (exactOptionalPropertyTypes) so
+// hosts can forward their own optional props without spreading conditionally.
 export interface OrbitViewOptions extends SceneViewOptions {
   /** Base URL for texture assets, e.g. `${import.meta.env.BASE_URL}textures/`. */
   textureBaseUrl: string
   /** Ephemeris data; may be shared between renderers. Without it Earth stays unrotated. */
-  ephemeris?: EphemerisCache
+  ephemeris?: EphemerisCache | undefined
   /** Called when ephemeris availability for the current time changes. */
-  onEphemerisStatus?: (status: EphemerisStatus) => void
+  onEphemerisStatus?: ((status: EphemerisStatus) => void) | undefined
   /** Show the frame-debug overlay (axes, equator/ecliptic, Sun line). */
-  debug?: boolean
+  debug?: boolean | undefined
   /** OEM API client; required for `setSatellites`. */
-  oemClient?: OemClient
+  oemClient?: OemClient | undefined
   /**
    * Clock polled every animation frame for sub-second, smooth motion (e.g. the app's
    * SimClock). Without one, time only changes via `setTime`.
    */
-  timeSource?: TimeSource
+  timeSource?: TimeSource | undefined
   /** Which pole is "up" on screen. View-only; the world frame stays EME2000. Default 'ecliptic'. */
-  cameraUp?: CameraUp
+  cameraUp?: CameraUp | undefined
 }
 
 /**
@@ -211,6 +213,7 @@ export class OrbitView extends SceneView<PerspectiveCamera> {
       this.viewport.onFrame(() => {
         const t = this.timeSource?.now()
         if (t !== undefined && t !== this.timeMs) this.setTime(t)
+        return false // setTime requests a render itself when something changed
       }),
     )
   }
@@ -232,7 +235,9 @@ export class OrbitView extends SceneView<PerspectiveCamera> {
       const second = Math.floor(timeMs / 1000)
       if (second !== this.prefetchSecond) {
         this.prefetchSecond = second
-        eph.load(timeMs).catch(() => {})
+        eph.load(timeMs).catch(() => {
+          // Prefetch only; a real failure surfaces when the chunk is needed.
+        })
       }
       return
     }
@@ -468,7 +473,7 @@ function sameSpec(entry: SatelliteEntry, spec: SatelliteSpec): boolean {
   )
 }
 
-function upVector(up: CameraUp) {
+function upVector(up: CameraUp): Readonly<Vector3> {
   return up === 'ecliptic' ? ECLIPTIC_POLE : J2000_POLE
 }
 

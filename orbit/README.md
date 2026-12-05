@@ -34,6 +34,23 @@ Statistics (per-channel histograms, min/max/mean/σ, percentiles) are computed o
 on the CPU and shared by every view of the image.
 
 
+## Type safety
+
+TypeScript is configured to be as Rust-like as is worth enforcing (rationale in
+`eslint.config.ts`):
+
+- **tsconfig**: `strict` + `noUncheckedIndexedAccess` (indexing yields `T | undefined`),
+  `exactOptionalPropertyTypes`, `noPropertyAccessFromIndexSignature`,
+  `noImplicitOverride`, `noImplicitReturns`, `noFallthroughCasesInSwitch`;
+  `vueCompilerOptions.strictTemplates` type-checks templates.
+- **ESLint**: typescript-eslint `strictTypeChecked` + `stylisticTypeChecked`, plus
+  exhaustive `switch` (no `default` escape for unions), booleans-only conditions,
+  no `x!` unwraps (`arr[i]!` index assertions allowed), explicit return types on
+  named functions, `prefer-readonly`, no parameter reassignment, unused disable
+  directives are errors.
+
+`npm run type-check && npm run lint` must pass.
+
 ## Running with ephemeris data
 
 The renderer gets Sun/Moon positions and Earth/Moon orientation from an ephemeris API. In this

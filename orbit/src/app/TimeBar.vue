@@ -18,7 +18,7 @@ const editTime = ref(toInputValue(clock.nowSecond()))
 const stopTick = clock.onTick(() => (live.value = clock.live))
 onBeforeUnmount(stopTick)
 
-const hex = (c: number) => `#${c.toString(16).padStart(6, '0')}`
+const hex = (c: number): string => `#${c.toString(16).padStart(6, '0')}`
 const debugLegend = [
   { color: hex(DEBUG_COLORS.earth), label: 'Earth spin axis + equator (live)' },
   { color: hex(DEBUG_COLORS.j2000), label: 'J2000 pole (EME2000 Z)' },
@@ -28,29 +28,30 @@ const debugLegend = [
   { color: hex(DEBUG_COLORS.earthOrbit), label: 'Earth orbit (±6 h)' },
 ]
 
-function sync() {
+function sync(): void {
   playing.value = clock.playing
   rate.value = clock.rate
   live.value = clock.live
 }
-function goLive() {
+function goLive(): void {
   clock.goLive()
   editTime.value = toInputValue(clock.nowSecond())
   sync()
 }
-function applyEditTime() {
+function applyEditTime(): void {
   // The input shows UTC, so parse it as UTC rather than local time.
   const t = Date.parse(`${editTime.value}Z`)
   if (Number.isFinite(t)) clock.set(t)
   sync()
 }
-function togglePlay() {
+function togglePlay(): void {
   if (clock.playing) clock.pause()
   else clock.play()
   sync()
 }
-function changeRate(e: Event) {
-  clock.setRate(Number((e.target as HTMLSelectElement).value))
+function changeRate(e: Event): void {
+  const select = e.currentTarget
+  if (select instanceof HTMLSelectElement) clock.setRate(Number(select.value))
   sync()
 }
 function toInputValue(ms: number): string {

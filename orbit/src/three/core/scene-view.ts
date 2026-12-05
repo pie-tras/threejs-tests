@@ -5,9 +5,9 @@ import { Viewport, type ViewportOptions } from './viewport'
 
 export interface SceneViewOptions extends ViewportOptions {
   /** Clear colour; ignored when `alpha` is set (the page shows through). Default black. */
-  background?: number
+  background?: number | undefined
   /** Show the performance overlay (Stats + renderer.info) in the view's corners. */
-  stats?: boolean
+  stats?: boolean | undefined
 }
 
 /**
@@ -38,12 +38,12 @@ export abstract class SceneView<C extends Camera = Camera> {
   readonly statsOverlay: StatsOverlay
 
   protected disposed = false
-  private readonly disposers: Array<() => void> = []
+  private readonly disposers: (() => void)[] = []
 
   protected constructor(container: HTMLElement, camera: C, options: SceneViewOptions = {}) {
     this.viewport = new Viewport(container, options)
     this.camera = camera
-    if (!options.alpha) this.scene.background = new Color(options.background ?? 0x000000)
+    if (options.alpha !== true) this.scene.background = new Color(options.background ?? 0x000000)
     this.statsOverlay = new StatsOverlay(this.viewport, container)
     this.statsOverlay.setVisible(options.stats ?? false)
     // Attach scene + camera now so the viewport sizes the camera immediately;
@@ -91,11 +91,11 @@ export abstract class SceneView<C extends Camera = Camera> {
    * them); otherwise they are disposed with the view.
    */
   protected bindControls(controls: ControlsLike): () => void {
-    const onChange = () => this.viewport.requestRender()
+    const onChange = (): void => this.viewport.requestRender()
     controls.addEventListener('change', onChange)
     const offFrame = this.viewport.onFrame((dt) => controls.update(dt))
     let bound = true
-    const unbind = () => {
+    const unbind = (): void => {
       if (!bound) return
       bound = false
       offFrame()

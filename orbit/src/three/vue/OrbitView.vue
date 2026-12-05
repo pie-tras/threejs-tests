@@ -32,16 +32,14 @@ const props = withDefaults(
     /** Spacecraft to draw from uploaded OEMs. */
     satellites?: SatelliteSpec[]
   }>(),
+  // Optional props without a default stay `T | undefined` (an Option). Giving them
+  // `undefined` as a default would make Vue type them as always present.
   {
-    time: undefined,
-    clock: undefined,
-    ephemeris: undefined,
     textureBaseUrl: `${import.meta.env.BASE_URL}textures/`,
     maxPixelRatio: 2,
     debug: false,
     stats: false,
     cameraUp: 'ecliptic',
-    oemClient: undefined,
     satellites: () => [],
   },
 )

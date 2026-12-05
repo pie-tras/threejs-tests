@@ -8,10 +8,10 @@ import {
   type CurveKind,
 } from '../three/image/stretch'
 import HistogramPlot from './HistogramPlot.vue'
-import { IMAGE_SAMPLES, useImageWorkspace } from './image-workspace'
+import { IMAGE_SAMPLES, useImageWorkspace, type SampleId } from './image-workspace'
 
 const ws = useImageWorkspace()
-const sample = ref<(typeof IMAGE_SAMPLES)[number]['id']>('day')
+const sample = ref<SampleId>('day')
 const logScale = ref(true)
 
 const CURVES: { id: CurveKind; label: string }[] = [
@@ -30,16 +30,18 @@ const sampleType = computed(() => {
   return d instanceof Uint8Array ? '8-bit' : d instanceof Uint16Array ? '16-bit' : 'float32'
 })
 /** Number display: integers for integer data, 4 significant digits otherwise. */
-const fmt = (v: number) =>
+const fmt = (v: number): string =>
   !Number.isFinite(v)
     ? '—'
     : Number.isInteger(v) || Math.abs(v) >= 1000
       ? v.toFixed(Number.isInteger(v) ? 0 : 1)
       : v.toPrecision(4)
 
-function onFile(e: Event) {
-  const f = (e.target as HTMLInputElement).files?.[0]
-  if (f) ws.loadFile(f)
+function onFile(e: Event): void {
+  const input = e.currentTarget
+  const f = input instanceof HTMLInputElement ? input.files?.[0] : undefined
+  // load() reports failures through ws.error; nothing to await here.
+  if (f) void ws.loadFile(f)
 }
 
 /** Round a black / white value to something readable at the data's precision. */
@@ -50,7 +52,7 @@ function tidy(v: number): number {
   return Number(v.toPrecision(6))
 }
 
-function applyPreset(p: AutoStretchPreset) {
+function applyPreset(p: AutoStretchPreset): void {
   if (!ws.image.value || !ws.stats.value || !ws.stretch.value) return
   const { black, white } = autoStretch(ws.image.value, ws.stats.value, p)
   Object.assign(ws.stretch.value, { black: tidy(black), white: tidy(white) })
@@ -62,7 +64,7 @@ function applyPreset(p: AutoStretchPreset) {
     <h3>Image</h3>
     <div class="row">
       <select v-model="sample" aria-label="Sample image">
-        <option v-for="s in IMAGE_SAMPLES" :key="s.id" :value="s.id">{{ s.label }}</option>
+        <option v-for="(s, id) in IMAGE_SAMPLES" :key="id" :value="id">{{ s.label }}</option>
       </select>
       <button :disabled="ws.loading.value" @click="ws.loadSample(sample)">Load sample</button>
     </div>

@@ -4,7 +4,7 @@ const loader = new TextureLoader()
 
 export interface ColorTextureOptions {
   /** Max anisotropic filtering; pass `renderer.capabilities.getMaxAnisotropy()`. */
-  anisotropy?: number
+  anisotropy?: number | undefined
 }
 
 /** Load an sRGB colour texture (albedo / day / night maps). */

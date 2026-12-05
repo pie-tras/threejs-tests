@@ -1,4 +1,13 @@
-import { computed, markRaw, ref, shallowRef } from 'vue'
+import {
+  computed,
+  markRaw,
+  ref,
+  shallowRef,
+  type ComputedRef,
+  type Ref,
+  type ShallowRef,
+} from 'vue'
+import { describeError } from './errors'
 import { EphemerisCache, HttpEphemerisSource } from '../three/orbit/ephemeris'
 import { OemClient, type OemSummary } from '../three/orbit/oem-client'
 import type { CameraUp, EphemerisStatus, SatelliteSpec } from '../three/orbit/orbit-view'
@@ -15,7 +24,20 @@ export const SAT_COLORS = ['#ff5252', '#40c4ff', '#69f0ae', '#ffd740', '#e040fb'
  * lives in ClockText / OemCoverage) so components reading it don't re-render every
  * frame.
  */
-function createOrbitWorkspace() {
+export interface OrbitWorkspace {
+  readonly clock: SimClock
+  readonly ephemeris: EphemerisCache
+  readonly oemClient: OemClient
+  readonly ephemerisStatus: ShallowRef<EphemerisStatus>
+  readonly debug: Ref<boolean>
+  readonly cameraUp: Ref<CameraUp>
+  readonly oems: Ref<OemSummary[]>
+  readonly oemError: Ref<string>
+  readonly satellites: ComputedRef<SatelliteSpec[]>
+  refreshOems(): Promise<void>
+}
+
+function createOrbitWorkspace(): OrbitWorkspace {
   const clock = markRaw(new SimClock())
   const ephemeris = markRaw(new EphemerisCache(new HttpEphemerisSource('/api')))
   const oemClient = markRaw(new OemClient('/api'))
@@ -30,12 +52,12 @@ function createOrbitWorkspace() {
     oems.value.map((summary, i) => ({ summary, color: SAT_COLORS[i % SAT_COLORS.length]! })),
   )
 
-  async function refreshOems() {
+  async function refreshOems(): Promise<void> {
     try {
       oems.value = await oemClient.list()
       oemError.value = ''
     } catch (e) {
-      oemError.value = `Could not list OEMs: ${e instanceof Error ? e.message : e}`
+      oemError.value = `Could not list OEMs: ${describeError(e)}`
     }
   }
 
@@ -53,8 +75,8 @@ function createOrbitWorkspace() {
   }
 }
 
-let workspace: ReturnType<typeof createOrbitWorkspace> | null = null
+let workspace: OrbitWorkspace | null = null
 
-export function useOrbitWorkspace() {
+export function useOrbitWorkspace(): OrbitWorkspace {
   return (workspace ??= createOrbitWorkspace())
 }

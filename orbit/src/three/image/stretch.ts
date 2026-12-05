@@ -63,7 +63,7 @@ export function autoStretch(
       ;[black, white] = img.nominalRange
       break
   }
-  if (!(white > black)) white = black + (s.binWidth || 1)
+  if (!(white > black)) white = black + (s.binWidth > 0 ? s.binWidth : 1)
   return { black, white }
 }
 
@@ -84,7 +84,8 @@ export function buildCurveLut(
   let cSpan = 1
   if (p.curve === 'equalize' && stats) {
     c0 = cdf(stats.combined, p.black)
-    cSpan = cdf(stats.combined, p.white) - c0 || 1
+    const span = cdf(stats.combined, p.white) - c0
+    cSpan = span > 0 ? span : 1
   }
 
   for (let i = 0; i < n; i++) {
