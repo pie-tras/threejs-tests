@@ -54,6 +54,12 @@ export class LabelLayer {
   /** Project and place every label; call just before rendering. */
   update(): void {
     const { width, height } = this.viewport.size
+    // Runs before renderer.render(), which is where three refreshes the camera's
+    // world matrix. Refresh it here: the cached one can be stale — e.g. MapControls'
+    // zoom-to-cursor update caches the camera mid-update, before a host clamps the
+    // position back — and labels would follow that phantom camera while drawn content
+    // doesn't.
+    this.camera.updateMatrixWorld()
     for (const { el, pos } of this.labels.values()) {
       if (!pos || width <= 0 || height <= 0) {
         el.style.visibility = 'hidden'
