@@ -1,4 +1,5 @@
 import { Color, Scene, type Camera } from 'three'
+import { LabelLayer } from './label-layer'
 import { StatsOverlay } from './stats-overlay'
 import { disposeObject } from './util'
 import { Viewport, type ViewportOptions } from './viewport'
@@ -36,6 +37,8 @@ export abstract class SceneView<C extends Camera = Camera> {
   readonly scene = new Scene()
   readonly camera: C
   readonly statsOverlay: StatsOverlay
+  /** HTML labels at world points (see LabelLayer); bind them with `bindLabels`. */
+  readonly labels: LabelLayer
 
   protected disposed = false
   private readonly disposers: (() => void)[] = []
@@ -49,6 +52,9 @@ export abstract class SceneView<C extends Camera = Camera> {
     // Attach scene + camera now so the viewport sizes the camera immediately;
     // content added later by the subclass simply appears on the next render.
     this.viewport.setView(this.scene, this.camera)
+    this.labels = new LabelLayer(this.viewport, camera)
+    this.onDispose(this.viewport.onRender(() => this.labels.update(), null))
+    this.onDispose(() => this.labels.clear())
   }
 
   get isDisposed(): boolean {
@@ -58,6 +64,11 @@ export abstract class SceneView<C extends Camera = Camera> {
   /** Mark the view dirty; it is drawn on the next animation frame. */
   requestRender(): void {
     this.viewport.requestRender()
+  }
+
+  /** Bind the `[data-label]` elements under `root` (call again after they change). */
+  bindLabels(root: HTMLElement): void {
+    this.labels.scan(root)
   }
 
   setStats(enabled: boolean): void {

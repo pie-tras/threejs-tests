@@ -48,6 +48,9 @@ function openSetTime(open: boolean): void {
   if (open) editTime.value = new Date(clock.nowSecond()).toISOString().slice(0, 19)
   setTimeOpen.value = open
 }
+function closeSetTime(): void {
+  setTimeOpen.value = false
+}
 function applyEditTime(): void {
   // The field shows UTC, so parse it as UTC rather than local time.
   const t = Date.parse(`${editTime.value}Z`)
@@ -101,7 +104,7 @@ function applyEditTime(): void {
         </v-card-text>
         <v-card-actions>
           <v-spacer />
-          <v-btn text="Cancel" @click="setTimeOpen = false" />
+          <v-btn text="Cancel" @click="closeSetTime" />
           <v-btn text="Set" color="primary" variant="flat" @click="applyEditTime" />
         </v-card-actions>
       </v-card>

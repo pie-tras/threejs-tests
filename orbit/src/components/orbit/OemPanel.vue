@@ -1,9 +1,8 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { sanitizeOemKey, type OemSummary } from '../../three/orbit/oem-client'
+import { sanitizeOemKey } from '../../three/orbit/oem-client'
 import type { SimClock } from '../../three/orbit/sim-clock'
-import { formatUtc } from '../../util/time-format'
-import OemCoverage from './OemCoverage.vue'
+import OemListItem from './OemListItem.vue'
 import { satColor, type OemLibrary } from './useOemLibrary'
 
 const props = defineProps<{ library: OemLibrary; clock: SimClock }>()
@@ -23,10 +22,6 @@ async function upload(): Promise<void> {
     file.value = null
     key.value = ''
   }
-}
-
-function goTo(o: OemSummary): void {
-  props.clock.set(o.startMs)
 }
 </script>
 
@@ -63,51 +58,28 @@ function goTo(o: OemSummary): void {
         density="compact"
         closable
         :text="library.error.value"
-        @click:close="library.dismissError()"
+        @click:close="library.dismissError"
       />
 
       <p v-if="library.oems.value.length === 0" class="text-medium-emphasis text-body-2">
         No OEMs uploaded yet.
       </p>
-      <p v-else class="text-medium-emphasis text-caption">
-        Solid line / dot: OEM data · Dashed line / pale dot: two-body estimate (no drag or
-        perturbations)
-      </p>
+      <div v-else class="text-medium-emphasis text-caption">
+        <div>Solid line / dot: OEM data</div>
+        <div>Dashed line / pale dot: two-body estimate (no drag or perturbations)</div>
+        <div>Ground track: one orbit back (faint) to one ahead, brightest at the spacecraft</div>
+      </div>
     </v-card-text>
 
     <v-list v-if="library.oems.value.length > 0" density="compact">
-      <v-list-item v-for="(o, i) in library.oems.value" :key="o.key" class="oem">
-        <template #prepend>
-          <v-icon icon="mdi-circle" size="small" :color="satColor(i)" />
-        </template>
-        <v-list-item-title>
-          {{ o.key }}
-          <span class="text-medium-emphasis text-body-2">
-            {{ o.objectName ?? '' }} {{ o.objectId }}
-          </span>
-        </v-list-item-title>
-        <div class="text-caption text-medium-emphasis">
-          <div>{{ formatUtc(o.startMs) }} →</div>
-          <div>{{ formatUtc(o.endMs) }} · {{ o.stateCount }} states</div>
-          <OemCoverage :clock="clock" :summary="o" />
-        </div>
-        <template #append>
-          <v-btn
-            icon="mdi-skip-previous"
-            title="Go to data start"
-            size="small"
-            variant="text"
-            @click="goTo(o)"
-          />
-          <v-btn
-            icon="mdi-delete-outline"
-            title="Remove"
-            size="small"
-            variant="text"
-            @click="library.remove(o.key)"
-          />
-        </template>
-      </v-list-item>
+      <OemListItem
+        v-for="(o, i) in library.oems.value"
+        :key="o.key"
+        :summary="o"
+        :color="satColor(i)"
+        :clock="clock"
+        @remove="library.remove"
+      />
     </v-list>
   </v-card>
 </template>

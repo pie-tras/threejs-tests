@@ -156,19 +156,20 @@ export class GlobeView extends SceneView<PerspectiveCamera> {
 
     this.earth = new Earth({
       dayTextureUrl: joinUrl(options.textureBaseUrl, 'day3600x1800.jpg'),
+      nightTextureUrl: joinUrl(options.textureBaseUrl, 'night3600x1800.jpg'),
       anisotropy: renderer.capabilities.getMaxAnisotropy(),
     })
     this.scene.add(this.earth.object)
     this.earth.ready.then(
       () => this.viewport.requestRender(),
-      (err: unknown) => console.error('[GlobeView] failed to load Earth texture', err),
+      (err: unknown) => console.error('[GlobeView] failed to load Earth textures', err),
     )
 
     this.sun = new Sun({ renderDistanceKm: SUN_RENDER_DISTANCE_KM })
     this.scene.add(this.sun.object)
     this.moon = new Moon()
     this.scene.add(this.moon.object)
-    // Faint fill so the night side isn't pure black (until the night-lights shader).
+    // Faint fill for the Moon's night side (Earth shades itself; see Earth).
     this.scene.add(new AmbientLight(0xffffff, 0.08))
 
     this.debugOverlay = new DebugOverlay()
@@ -279,6 +280,7 @@ export class GlobeView extends SceneView<PerspectiveCamera> {
 
   private applyEphemeris(s: EphemerisState): void {
     this.earth.setOrientation(s.earthOrientation)
+    this.earth.setSunDirection(s.sunPositionKm)
     this.sun.setPosition(s.sunPositionKm)
     this.debugOverlay.setSunPosition(s.sunPositionKm)
     this.moon.setPosition(s.moonPositionKm)

@@ -44,11 +44,19 @@ nothing.
 ### Ground track
 
 Plate carrée map in degrees (x = lon, y = geodetic lat). Day/night is computed per
-pixel in the map shader from the Sun direction in the Earth-fixed frame (ANISE Sun +
-ITRF93 orientation): full day above the apparent horizon, night lights below civil
-twilight (−6°), blended between. Each spacecraft's track covers ± one orbit:
-solid where it comes from OEM data, dashed (lighter tint) where it is a two-body
-estimate from the nearest OEM state. Points are taken to the Earth-fixed frame by
+pixel from the Sun direction in the Earth-fixed frame (ANISE Sun + ITRF93
+orientation): day texture above the apparent horizon, night lights below civil
+twilight (−6°), blended between — the same GLSL (`DAY_NIGHT_GLSL`) shades the 3D
+globe, so both views show the same terminator. Each spacecraft's track covers ± one
+orbit: solid where it comes from OEM data, dashed where it is a two-body estimate
+from the nearest OEM state. Colour is ramped by time — the past orbit greys and
+fades out, future passes shift hue away from the satellite colour — so the order
+of passes is readable. Dashes are phased by time rather than by distance from the
+window start, so they stay pinned to the track instead of crawling.
+
+Sub-solar / sub-lunar points (MDI sun and moon-phase icons) and satellite names
+are Vuetify markup in an overlay; the scene positions them each render through
+`LabelLayer` (`core/label-layer.ts`), so three.js code stays UI-agnostic. Points are taken to the Earth-fixed frame by
 spinning the Earth at the sidereal rate from the current ephemeris sample, which is
 accurate to well under a metre over a day-long window (`geo.ts`), so one ephemeris
 sample serves the whole track.
@@ -79,6 +87,11 @@ TypeScript is configured to be as Rust-like as is worth enforcing (rationale in
   no `x!` unwraps (`arr[i]!` index assertions allowed), explicit return types on
   named functions, `prefer-readonly`, no parameter reassignment, unused disable
   directives are errors.
+- **No inline JavaScript in templates' event handlers** (COSMOS 7.5+ rejects
+  `@click="open = !open"` / `@click="remove(item.key)"`): `v-on` must reference a
+  script function (`@click="togglePanel"`); per-item actions go in a child component
+  that has the item as a prop (e.g. `OemListItem.vue`). Enforced by a
+  `vue/no-restricted-syntax` selector in `eslint.config.ts`.
 
 `npm run type-check && npm run lint` must pass.
 

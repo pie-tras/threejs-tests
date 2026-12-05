@@ -169,6 +169,20 @@ export default defineConfigWithVueTs(
       'vue/no-ref-object-reactivity-loss': 'error',
       'vue/no-required-prop-with-default': 'error',
       'vue/prefer-use-template-ref': 'error',
+      // COSMOS (7.5+) rejects inline JavaScript in templates such as
+      // `@click="open = !open"` or `@click="remove(item.key)"`. Handlers must be
+      // references to script functions; per-item handlers belong in a child
+      // component that has the item as a prop.
+      'vue/no-restricted-syntax': [
+        'error',
+        {
+          // v-on value that is a statement (`x = 1`, `f(a)`) or a function literal.
+          selector:
+            "VAttribute[directive=true][key.name.name='on'] > VExpressionContainer > :matches(VOnExpression, ArrowFunctionExpression, FunctionExpression)",
+          message:
+            'Inline JavaScript in event handlers is rejected by COSMOS. Bind a script function (`@click="togglePanel"`); for per-item actions use a child component.',
+        },
+      ],
       // An optional typed prop (`x?: T`) already means `T | undefined` — Option<T>.
       // Requiring a default for it only adds `x: undefined` boilerplate.
       'vue/require-default-prop': 'off',

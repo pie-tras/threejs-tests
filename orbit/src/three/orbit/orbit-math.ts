@@ -24,6 +24,7 @@ interface Ellipse {
 
 const _h = new Vector3()
 const _e = new Vector3()
+const _node = new Vector3()
 const _ell: Ellipse = { a: 0, e: 0, b: 0, n: 0, p: new Vector3(), q: new Vector3() }
 
 /** Semi-major axis from a state (vis-viva); ≤ 0 or non-finite when unbound. */
@@ -64,6 +65,12 @@ function ellipseFromState(r: Vector3, v: Vector3, mu: number): Ellipse | null {
  * the same frame as r and v. Returns the number of points written, or 0 if the
  * orbit isn't a bound ellipse. Sampled uniformly in eccentric anomaly, which puts
  * more points near perigee where curvature is highest.
+ *
+ * The loop starts at the ascending node (or, for an equatorial orbit, the +X
+ * direction), not at perigee: for a near-circular orbit the perigee direction is
+ * ill-defined and swings around as the state changes, which would make anything
+ * phased from the first point — e.g. dash patterns — spin. The node only moves as
+ * the orbital plane does.
  */
 export function osculatingOrbitPoints(
   r: Vector3,
@@ -75,8 +82,13 @@ export function osculatingOrbitPoints(
   const el = ellipseFromState(r, v, mu)
   if (!el || segments < 3) return 0
   const { a, e, b, p, q } = el
+  // _h is ĥ after ellipseFromState. Node line: ẑ × ĥ (fallback: +X in the plane).
+  _node.set(-_h.y, _h.x, 0)
+  if (_node.lengthSq() < 1e-12) _node.set(1, 0, 0).addScaledVector(_h, -_h.x)
+  const nu = Math.atan2(_node.dot(q), _node.dot(p)) // true anomaly of the node
+  const E0 = Math.atan2(Math.sqrt(1 - e * e) * Math.sin(nu), e + Math.cos(nu))
   for (let i = 0; i < segments; i++) {
-    const E = (i / segments) * Math.PI * 2
+    const E = E0 + (i / segments) * Math.PI * 2
     const x = a * (Math.cos(E) - e)
     const y = b * Math.sin(E)
     out[i * 3] = x * p.x + y * q.x

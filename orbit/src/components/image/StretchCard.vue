@@ -4,7 +4,6 @@ import type { RasterImage } from '../../three/image/raster'
 import {
   AUTO_STRETCH_PRESETS,
   autoStretch,
-  type AutoStretchPreset,
   type CurveKind,
   type StretchParams,
 } from '../../three/image/stretch'
@@ -25,8 +24,10 @@ function patch(p: Partial<StretchParams>): void {
   stretch.value = { ...stretch.value, ...p }
 }
 
-function applyPreset(p: AutoStretchPreset): void {
-  const { black, white } = autoStretch(props.image, props.stats, p)
+function applyPreset(id: unknown): void {
+  const preset = AUTO_STRETCH_PRESETS.find((p) => p.id === id)
+  if (!preset) return
+  const { black, white } = autoStretch(props.image, props.stats, preset.id)
   patch({ black: tidyLevel(props.image, black), white: tidyLevel(props.image, white) })
 }
 
@@ -35,6 +36,19 @@ function setLevel(which: 'black' | 'white', value: unknown): void {
   const n = typeof value === 'number' ? value : Number(value)
   if (value === '' || !Number.isFinite(n)) return
   patch(which === 'black' ? { black: n } : { white: n })
+}
+
+function setBlack(value: unknown): void {
+  setLevel('black', value)
+}
+function setWhite(value: unknown): void {
+  setLevel('white', value)
+}
+function setStrength(strength: number): void {
+  patch({ strength })
+}
+function setGamma(gamma: number): void {
+  patch({ gamma })
 }
 
 function selectCurve(v: unknown): void {
@@ -46,30 +60,33 @@ function selectCurve(v: unknown): void {
 <template>
   <v-card title="Stretch" prepend-icon="mdi-tune-vertical">
     <v-card-text class="d-flex flex-column ga-3">
-      <div class="d-flex flex-wrap ga-1">
-        <v-btn
-          v-for="p in AUTO_STRETCH_PRESETS"
-          :key="p.id"
-          size="small"
-          variant="tonal"
-          :text="p.label"
-          @click="applyPreset(p.id)"
-        />
-      </div>
+      <!-- Never selected (model stays null): each button is a one-shot action. -->
+      <v-btn-toggle
+        :model-value="null"
+        density="compact"
+        variant="tonal"
+        divided
+        class="presets"
+        @update:model-value="applyPreset"
+      >
+        <v-btn v-for="p in AUTO_STRETCH_PRESETS" :key="p.id" :value="p.id" size="small">
+          {{ p.label }}
+        </v-btn>
+      </v-btn-toggle>
       <div class="d-flex ga-2">
         <v-text-field
           :model-value="stretch.black"
           type="number"
           step="any"
           label="Black"
-          @update:model-value="setLevel('black', $event)"
+          @update:model-value="setBlack"
         />
         <v-text-field
           :model-value="stretch.white"
           type="number"
           step="any"
           label="White"
-          @update:model-value="setLevel('white', $event)"
+          @update:model-value="setWhite"
         />
       </div>
       <v-select
@@ -85,7 +102,7 @@ function selectCurve(v: unknown): void {
         :max="1000"
         :step="1"
         label="Strength"
-        @update:model-value="patch({ strength: $event })"
+        @update:model-value="setStrength"
       >
         <template #append>
           <span class="value">{{ stretch.strength }}</span>
@@ -97,7 +114,7 @@ function selectCurve(v: unknown): void {
         :max="5"
         :step="0.05"
         label="Gamma"
-        @update:model-value="patch({ gamma: $event })"
+        @update:model-value="setGamma"
       >
         <template #append>
           <span class="value">{{ stretch.gamma.toFixed(2) }}</span>
@@ -108,6 +125,10 @@ function selectCurve(v: unknown): void {
 </template>
 
 <style scoped>
+.presets {
+  flex-wrap: wrap;
+  height: auto;
+}
 .value {
   min-width: 3.5ch;
   text-align: right;

@@ -54,6 +54,20 @@ const stats = ref(false)
 const panelOpen = ref(true)
 const ephemerisStatus = shallowRef<EphemerisStatus>({ state: 'idle' })
 
+// Template handlers are plain function references (no inline JS; see eslint.config.ts).
+function setDebug(v: boolean | null): void {
+  debug.value = v === true
+}
+function setStats(v: boolean | null): void {
+  stats.value = v === true
+}
+function togglePanel(): void {
+  panelOpen.value = !panelOpen.value
+}
+function setEphemerisStatus(s: EphemerisStatus): void {
+  ephemerisStatus.value = s
+}
+
 const hex = (c: number): string => `#${c.toString(16).padStart(6, '0')}`
 const DEBUG_LEGEND = [
   { color: hex(DEBUG_COLORS.earth), label: 'Earth spin axis + equator (live)' },
@@ -95,12 +109,12 @@ const DEBUG_LEGEND = [
               :model-value="debug"
               :disabled="mode !== 'globe'"
               label="Frame debug axes (3D)"
-              @update:model-value="debug = $event === true"
+              @update:model-value="setDebug"
             />
             <v-switch
               :model-value="stats"
               label="Performance stats"
-              @update:model-value="stats = $event === true"
+              @update:model-value="setStats"
             />
           </v-card-text>
         </v-card>
@@ -108,7 +122,7 @@ const DEBUG_LEGEND = [
       <v-btn
         :icon="panelOpen ? 'mdi-dock-right' : 'mdi-dock-window'"
         :title="panelOpen ? 'Hide panel' : 'Show panel'"
-        @click="panelOpen = !panelOpen"
+        @click="togglePanel"
       />
     </v-toolbar>
 
@@ -123,7 +137,7 @@ const DEBUG_LEGEND = [
             :camera-up="cameraUp"
             :debug="debug"
             :stats="stats"
-            @ephemeris-status="ephemerisStatus = $event"
+            @ephemeris-status="setEphemerisStatus"
           />
           <GroundTrack
             v-else
@@ -131,7 +145,7 @@ const DEBUG_LEGEND = [
             :ephemeris="ephemeris"
             :satellites="library.satellites.value"
             :stats="stats"
-            @ephemeris-status="ephemerisStatus = $event"
+            @ephemeris-status="setEphemerisStatus"
           />
         </KeepAlive>
 

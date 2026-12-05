@@ -21,9 +21,10 @@ import { MapControls } from 'three/addons/controls/MapControls.js'
 import { SceneView, type SceneViewOptions } from '../core/scene-view'
 import type { EphemerisCache, EphemerisState } from './ephemeris'
 import { EphemerisFollower, type EphemerisStatus, type TimeSource } from './ephemeris-follower'
-import { EarthFixedFrame, ecefToLonLat, type LonLat } from './geo'
+import { ECLIPTIC_POLE } from './frames'
+import { EarthFixedFrame, ecefToLonLat, moonPhase, subPoint, type LonLat } from './geo'
 import type { SatelliteSpec } from './globe-view'
-import { loadColorTexture } from './materials'
+import { DAY_NIGHT_GLSL, loadColorTexture } from './materials'
 import { propagateKepler } from './orbit-math'
 import { discTexture } from './satellite'
 import type { SatelliteTrack } from './satellite-track'
@@ -49,9 +50,34 @@ const MAX_STEP_MS = 300_000
 /** Tracks are rebuilt at most this often (sim time); markers every frame. */
 const TRACK_REFRESH_MS = 1000
 
-/** Dash pattern of estimated track segments, CSS px (constant at any zoom). */
-const DASH_PX = 7
-const GAP_PX = 5
+/**
+ * Dash pattern of estimated segments as fractions of the orbital period. Dashes are
+ * phased by time (not by distance from the window start), so they stay pinned to
+ * the track as the window slides instead of crawling along it.
+ */
+const DASH_FRACTION = 1 / 170
+const GAP_FRACTION = 1 / 260
+
+/**
+ * Colour along the window, by τ = (t − now) / period, so the direction of travel
+ * and the order of passes read at a glance:
+ *   past:   fades out (opacity) and greys toward its oldest end
+ *   now:    the satellite's colour, full opacity
+ *   future: hue drifts away from the satellite's colour (red → orange → yellow
+ *           for a red satellite) and fades partly by one orbit ahead
+ */
+const ALPHA_PAST_END = 0.15
+const ALPHA_FUTURE_END = 0.55
+const GREY_PAST_END = 0.6
+const HUE_SHIFT_FUTURE_END = 0.17
+const GREY = new Color(0.55, 0.55, 0.55)
+
+/** Label ids bound by the host (`data-label` attributes). */
+export const GROUND_LABELS = {
+  sun: 'sun',
+  moon: 'moon',
+  satellite: (key: string): string => `sat:${key}`,
+} as const
 /** Most zoomed in, relative to the fitted view. */
 const MAX_ZOOM_FACTOR = 24
 
@@ -65,6 +91,8 @@ export interface GroundTrackViewOptions extends SceneViewOptions {
   timeSource?: TimeSource | undefined
   /** Geodetic position under the pointer, or null when off the map. */
   onHover?: ((position: LonLat | null) => void) | undefined
+  /** Lunar phase (0 new … 0.5 full … 1), whenever the ephemeris is applied. */
+  onMoonPhase?: ((phase: number) => void) | undefined
 }
 
 interface MapUniforms {
@@ -100,17 +128,16 @@ const MAP_FRAGMENT = /* glsl */ `
   varying vec2 vUv;
 
   const float PI = 3.141592653589793;
+  ${DAY_NIGHT_GLSL}
 
   void main() {
     float lon = (vUv.x - 0.5) * 2.0 * PI;
     float lat = (vUv.y - 0.5) * PI;
     vec3 n = vec3(cos(lat) * cos(lon), cos(lat) * sin(lon), sin(lat));
-    float sinElev = dot(n, uSunDir);
-    float day = mix(1.0, smoothstep(-0.1045, 0.0145, sinElev), uHasSun);
-
+    float day = mix(1.0, daylight(dot(n, uSunDir)), uHasSun);
     vec3 dayColor = texture2D(uDay, vUv).rgb;
-    vec3 nightColor = dayColor * 0.06 + texture2D(uNight, vUv).rgb;
-    gl_FragColor = vec4(mix(nightColor, dayColor, day), 1.0);
+    vec3 lights = texture2D(uNight, vUv).rgb;
+    gl_FragColor = vec4(mix(nightSide(dayColor, lights), dayColor, day), 1.0);
     #include <colorspace_fragment>
   }
 `
@@ -123,6 +150,8 @@ interface GroundSatellite {
   data: LineSegments<BufferGeometry, LineBasicMaterial>
   estimate: LineSegments<BufferGeometry, LineDashedMaterial>
   marker: Points<BufferGeometry, PointsMaterial>
+  /** Dash pattern (seconds), fixed on the first build so it never changes under the eye. */
+  dash: { dashS: number; gapS: number } | null
   /** Sim time the tracks were last built for (NaN = never). */
   builtAt: number
   pendingLoad: boolean
@@ -130,12 +159,16 @@ interface GroundSatellite {
 
 /**
  * 2D ground-track scene: day map with a live night overlay (terminator from the
- * ANISE Sun / Earth orientation), graticule, subsolar point, and each spacecraft's
- * sub-satellite track over ± one orbit.
+ * ANISE Sun / Earth orientation), graticule, and each spacecraft's sub-satellite
+ * track over ± one orbit, colour-ramped by time (see HUE_SHIFT_FUTURE_END).
  *
  *   - solid: from OEM data (Hermite-interpolated states)
  *   - dashed, lighter tint: two-body estimate from the nearest OEM state, outside
  *     the data's coverage (same convention as the globe view)
+ *
+ * Sub-solar / sub-lunar points and satellite names are HTML labels the host
+ * renders and binds with `bindLabels` (ids in GROUND_LABELS); the view positions
+ * them.
  *
  * Pan (drag) and zoom-to-cursor (wheel); double-click fits. Stays fitted through
  * resizes until the user pans / zooms.
@@ -146,7 +179,7 @@ export class GroundTrackView extends SceneView<OrthographicCamera> {
   private readonly follower: EphemerisFollower | null
   private readonly frame = new EarthFixedFrame()
   private readonly satellites = new Map<string, GroundSatellite>()
-  private readonly subsolar: Points<BufferGeometry, PointsMaterial>
+  private readonly onMoonPhase: ((phase: number) => void) | undefined
   private timeSource: TimeSource | null = null
   private timeMs = NaN
   private fitZoom = 1
@@ -187,10 +220,7 @@ export class GroundTrackView extends SceneView<OrthographicCamera> {
 
     this.scene.add(createGraticule())
 
-    this.subsolar = createMarker(0xffd54f, 13)
-    this.subsolar.name = 'subsolar'
-    this.subsolar.visible = false
-    this.scene.add(this.subsolar)
+    this.onMoonPhase = options.onMoonPhase
 
     // --- Controls ------------------------------------------------------------------
     this.controls = new MapControls(this.camera, this.viewport.canvas)
@@ -220,10 +250,12 @@ export class GroundTrackView extends SceneView<OrthographicCamera> {
         else this.updateZoomLimits()
       }),
     )
-    // Dash lengths are in world units (degrees); scale them so they stay DASH_PX on screen.
+    // Dashes are in seconds; halve their length per zoom octave so they keep roughly
+    // the same on-screen size. Powers of two keep the time phase (see buildTrack).
     this.onDispose(
       this.viewport.onRender(() => {
-        for (const s of this.satellites.values()) s.estimate.material.scale = this.camera.zoom
+        const octave = Math.max(0, Math.round(Math.log2(this.camera.zoom / this.fitZoom)))
+        for (const s of this.satellites.values()) s.estimate.material.scale = 2 ** octave
       }, null),
     )
 
@@ -282,6 +314,7 @@ export class GroundTrackView extends SceneView<OrthographicCamera> {
       if (spec?.track !== entry.track || entry.color !== String(spec.color)) {
         disposeSatellite(entry)
         this.satellites.delete(key)
+        this.labels.setPosition(GROUND_LABELS.satellite(key), null)
       }
     }
     for (const [key, spec] of wanted) {
@@ -328,13 +361,11 @@ export class GroundTrackView extends SceneView<OrthographicCamera> {
     const sun = this.frame.toFixed(s.sunPositionKm, s.timeMs, this.uniforms.uSunDir.value)
     sun.normalize()
     this.uniforms.uHasSun.value = 1
-    // Subsolar point: where the geodetic surface normal points at the Sun.
-    this.subsolar.position.set(
-      Math.atan2(sun.y, sun.x) * RAD,
-      Math.asin(Math.min(Math.max(sun.z, -1), 1)) * RAD,
-      3,
-    )
-    this.subsolar.visible = true
+    subPoint(sun, _ll)
+    this.labels.setPosition(GROUND_LABELS.sun, _p.set(_ll.lon, _ll.lat, 3))
+    subPoint(this.frame.toFixed(s.moonPositionKm, s.timeMs, _p), _ll)
+    this.labels.setPosition(GROUND_LABELS.moon, _p.set(_ll.lon, _ll.lat, 3))
+    this.onMoonPhase?.(moonPhase(s.sunPositionKm, s.moonPositionKm, ECLIPTIC_POLE))
     // Tracks are rebuilt against the new Earth orientation.
     for (const entry of this.satellites.values()) entry.builtAt = NaN
     this.updateSatellites()
@@ -363,8 +394,10 @@ export class GroundTrackView extends SceneView<OrthographicCamera> {
       entry.marker.position.set(_ll.lon, _ll.lat, 3)
       entry.marker.material.color.copy(covered ? entry.dataColor : entry.estimateColor)
       entry.marker.visible = true
+      this.labels.setPosition(GROUND_LABELS.satellite(track.key), entry.marker.position)
     } else {
       entry.marker.visible = false
+      this.labels.setPosition(GROUND_LABELS.satellite(track.key), null)
     }
     this.requestRender()
 
@@ -376,6 +409,9 @@ export class GroundTrackView extends SceneView<OrthographicCamera> {
       this.loadAndRetry(entry, from, to)
       return
     }
+    entry.dash ??= { dashS: (period * DASH_FRACTION) / 1000, gapS: (period * GAP_FRACTION) / 1000 }
+    entry.estimate.material.dashSize = entry.dash.dashS
+    entry.estimate.material.gapSize = entry.dash.gapS
     buildTrack(entry, this.frame, from, to, t, period)
     entry.builtAt = t
   }
@@ -452,7 +488,6 @@ export class GroundTrackView extends SceneView<OrthographicCamera> {
   }
 }
 
-const RAD = 180 / Math.PI
 const _p = new Vector3()
 const _v = new Vector3()
 const _ndc = new Vector3()
@@ -464,27 +499,63 @@ function clampCentre(c: number, halfView: number, halfMap: number): number {
 
 // --- Track building ----------------------------------------------------------------
 
-/** Growable packed-xyz buffer for segment pairs, plus cumulative dash distances. */
-class SegmentBuffer {
-  xyz: number[] = []
-  dist: number[] = []
-  private run = 0
+interface TrackPoint {
+  lon: number
+  lat: number
+  /** Sim time, UTC ms. */
+  t: number
+}
 
-  /** Segment a→b; consecutive segments continue the dash pattern unless `restart`. */
-  add(ax: number, ay: number, bx: number, by: number, z: number, restart: boolean): void {
-    if (restart) this.run = 0
-    const len = Math.hypot(bx - ax, by - ay)
-    this.xyz.push(ax, ay, z, bx, by, z)
-    this.dist.push(this.run, this.run + len)
-    this.run += len
+/**
+ * Segment pairs with per-vertex colour (RGBA, time-ramped; see GREY_* / HUE_* /
+ * ALPHA_*) and dash phase.
+ *
+ * Dash phase is time since the OEM's start, in seconds, reduced modulo the dash
+ * period at each segment's start: a given instant always lands on the same part
+ * of the pattern, whichever window it was built in, so dashes don't crawl. (The
+ * material's dash scale only ever doubles, which keeps that property; see the
+ * view's onRender.)
+ */
+class SegmentBuffer {
+  readonly xyz: number[] = []
+  readonly dist: number[] = []
+  readonly rgba: number[] = []
+
+  constructor(
+    private readonly color: Color,
+    private readonly now: number,
+    private readonly period: number,
+    private readonly anchorMs: number,
+    private readonly dashPeriodS: number,
+  ) {}
+
+  add(a: TrackPoint, b: TrackPoint): void {
+    const t0 = (a.t - this.anchorMs) / 1000
+    const p = this.dashPeriodS
+    const d0 = p > 0 ? ((t0 % p) + p) % p : 0
+    this.xyz.push(a.lon, a.lat, 2, b.lon, b.lat, 2)
+    this.dist.push(d0, d0 + (b.t - a.t) / 1000)
+    this.pushColor(a.t)
+    this.pushColor(b.t)
+  }
+
+  private pushColor(t: number): void {
+    const tau = (t - this.now) / this.period
+    let alpha: number
+    if (tau < 0) {
+      const f = Math.min(-tau / PAST_ORBITS, 1)
+      _c.copy(this.color).lerp(GREY, GREY_PAST_END * f)
+      alpha = 1 - (1 - ALPHA_PAST_END) * f
+    } else {
+      const f = Math.min(tau / FUTURE_ORBITS, 1)
+      _c.copy(this.color).offsetHSL(HUE_SHIFT_FUTURE_END * f, 0, 0)
+      alpha = 1 - (1 - ALPHA_FUTURE_END) * f
+    }
+    this.rgba.push(_c.r, _c.g, _c.b, alpha)
   }
 }
 
-interface TrackSample {
-  lon: number
-  lat: number
-  data: boolean
-}
+const _c = new Color()
 
 /**
  * Sample the sub-satellite point over [from, to] (through `now` exactly) and split
@@ -521,7 +592,7 @@ function buildTrack(
     return s
   }
 
-  const samples: TrackSample[] = []
+  const samples: (TrackPoint & { data: boolean })[] = []
   for (const t of times) {
     let ok: boolean
     const data = track.covers(t)
@@ -535,31 +606,30 @@ function buildTrack(
     if (!ok) continue
     frame.toFixed(_p, t, _p)
     ecefToLonLat(_p, _ll)
-    samples.push({ lon: _ll.lon, lat: _ll.lat, data })
+    samples.push({ lon: _ll.lon, lat: _ll.lat, t, data })
   }
 
-  const solid = new SegmentBuffer()
-  const dashed = new SegmentBuffer()
-  let prevKind: SegmentBuffer | null = null
+  const anchor = track.summary.startMs
+  const dashPeriodS = entry.dash ? entry.dash.dashS + entry.dash.gapS : 0
+  const solid = new SegmentBuffer(entry.dataColor, now, period, anchor, dashPeriodS)
+  const dashed = new SegmentBuffer(entry.estimateColor, now, period, anchor, dashPeriodS)
   for (let i = 1; i < samples.length; i++) {
     const a = samples[i - 1]!
     const b = samples[i]!
     const buf = a.data && b.data ? solid : dashed
-    let restart = buf !== prevKind
-    prevKind = buf
     const dLon = b.lon - a.lon
     if (Math.abs(dLon) <= 180) {
-      buf.add(a.lon, a.lat, b.lon, b.lat, 2, restart)
+      buf.add(a, b)
       continue
     }
-    // Crosses the antimeridian: split at ±180 with the latitude interpolated there.
+    // Crosses the antimeridian: split at ±180 with lat / time interpolated there.
     const edge = dLon > 0 ? -180 : 180 // a's side
     const bUnwrapped = b.lon - Math.sign(dLon) * 360
     const f = (edge - a.lon) / (bUnwrapped - a.lon)
-    const latEdge = a.lat + (b.lat - a.lat) * f
-    buf.add(a.lon, a.lat, edge, latEdge, 2, restart)
-    restart = false
-    buf.add(-edge, latEdge, b.lon, b.lat, 2, restart)
+    const lat = a.lat + (b.lat - a.lat) * f
+    const t = a.t + (b.t - a.t) * f
+    buf.add(a, { lon: edge, lat, t })
+    buf.add({ lon: -edge, lat, t }, b)
   }
   setSegments(entry.data, solid)
   setSegments(entry.estimate, dashed)
@@ -571,17 +641,22 @@ function setSegments(line: LineSegments, buf: SegmentBuffer): void {
   const geometry = line.geometry
   let pos = geometry.getAttribute('position') as BufferAttribute | undefined
   let dist = geometry.getAttribute('lineDistance') as BufferAttribute | undefined
-  if (!pos || !dist || pos.count < count) {
+  let color = geometry.getAttribute('color') as BufferAttribute | undefined
+  if (!pos || !dist || !color || pos.count < count) {
     const capacity = Math.max(count, Math.ceil((pos?.count ?? 0) * 1.5), 64)
     pos = new BufferAttribute(new Float32Array(capacity * 3), 3).setUsage(DynamicDrawUsage)
     dist = new BufferAttribute(new Float32Array(capacity), 1).setUsage(DynamicDrawUsage)
+    color = new BufferAttribute(new Float32Array(capacity * 4), 4).setUsage(DynamicDrawUsage)
     geometry.setAttribute('position', pos)
     geometry.setAttribute('lineDistance', dist)
+    geometry.setAttribute('color', color)
   }
   ;(pos.array as Float32Array).set(buf.xyz)
   ;(dist.array as Float32Array).set(buf.dist)
+  ;(color.array as Float32Array).set(buf.rgba)
   pos.needsUpdate = true
   dist.needsUpdate = true
+  color.needsUpdate = true
   geometry.setDrawRange(0, count)
   line.visible = count >= 2
 }
@@ -591,20 +666,20 @@ function setSegments(line: LineSegments, buf: SegmentBuffer): void {
 function createSatellite(spec: SatelliteSpec): GroundSatellite {
   const color = String(spec.color)
   const dataColor = new Color(spec.color)
-  const estimateColor = dataColor.clone().lerp(new Color(0xffffff), 0.45)
+  // Less white than the globe's estimate tint: dashes already say "estimate", and a
+  // saturated colour keeps the time ramp (hue shift) visible.
+  const estimateColor = dataColor.clone().lerp(new Color(0xffffff), 0.2)
   const key = spec.track.key
 
-  const data = new LineSegments(new BufferGeometry(), new LineBasicMaterial({ color: dataColor }))
+  // Colour and opacity come per vertex (RGBA; see SegmentBuffer).
+  const data = new LineSegments(
+    new BufferGeometry(),
+    new LineBasicMaterial({ vertexColors: true, transparent: true }),
+  )
   data.name = `ground-${key}-data`
   const estimate = new LineSegments(
     new BufferGeometry(),
-    new LineDashedMaterial({
-      color: estimateColor,
-      dashSize: DASH_PX,
-      gapSize: GAP_PX,
-      transparent: true,
-      opacity: 0.8,
-    }),
+    new LineDashedMaterial({ vertexColors: true, transparent: true, dashSize: 1, gapSize: 1 }),
   )
   estimate.name = `ground-${key}-estimate`
   for (const line of [data, estimate]) {
@@ -623,6 +698,7 @@ function createSatellite(spec: SatelliteSpec): GroundSatellite {
     data,
     estimate,
     marker,
+    dash: null,
     builtAt: NaN,
     pendingLoad: false,
   }

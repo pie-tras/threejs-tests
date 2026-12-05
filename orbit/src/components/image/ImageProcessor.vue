@@ -83,6 +83,31 @@ function setLevel(which: 'black' | 'white', v: number): void {
   if (!stretch.value || !image.value) return
   stretch.value[which] = tidyLevel(image.value, v)
 }
+// Template handlers are plain function references (no inline JS; see eslint.config.ts).
+function setBlack(v: number): void {
+  setLevel('black', v)
+}
+function setWhite(v: number): void {
+  setLevel('white', v)
+}
+function setLogScale(v: boolean | null): void {
+  logScale.value = v === true
+}
+function openFilePicker(): void {
+  fileInput.value?.click()
+}
+function fit(): void {
+  view.value?.fit()
+}
+function toggleStats(): void {
+  showStats.value = !showStats.value
+}
+function togglePanel(): void {
+  panelOpen.value = !panelOpen.value
+}
+function clearError(): void {
+  error.value = ''
+}
 
 watch(
   stretch,
@@ -120,7 +145,7 @@ watch(showStats, (s) => view.value?.setStats(s))
         variant="tonal"
         size="small"
         :disabled="loading"
-        @click="fileInput?.click()"
+        @click="openFilePicker"
       />
       <input
         ref="fileInput"
@@ -139,17 +164,17 @@ watch(showStats, (s) => view.value?.setStats(s))
         icon="mdi-fit-to-screen-outline"
         title="Fit (double-click)"
         :disabled="!image"
-        @click="view?.fit()"
+        @click="fit"
       />
       <v-btn
         :icon="showStats ? 'mdi-speedometer' : 'mdi-speedometer-slow'"
         :title="showStats ? 'Hide performance stats' : 'Show performance stats'"
-        @click="showStats = !showStats"
+        @click="toggleStats"
       />
       <v-btn
         :icon="panelOpen ? 'mdi-dock-right' : 'mdi-dock-window'"
         :title="panelOpen ? 'Hide panel' : 'Show panel'"
-        @click="panelOpen = !panelOpen"
+        @click="togglePanel"
       />
     </v-toolbar>
 
@@ -168,7 +193,7 @@ watch(showStats, (s) => view.value?.setStats(s))
           density="compact"
           closable
           :text="error"
-          @click:close="error = ''"
+          @click:close="clearError"
         />
       </div>
 
@@ -177,19 +202,15 @@ watch(showStats, (s) => view.value?.setStats(s))
           <template v-if="image && stats && stretch">
             <v-card title="Histogram" prepend-icon="mdi-chart-histogram">
               <template #append>
-                <v-switch
-                  :model-value="logScale"
-                  label="log"
-                  @update:model-value="logScale = $event === true"
-                />
+                <v-switch :model-value="logScale" label="log" @update:model-value="setLogScale" />
               </template>
               <v-card-text>
                 <HistogramPlot
                   :stats="stats"
                   :stretch="stretch"
                   :log-scale="logScale"
-                  @update:black="setLevel('black', $event)"
-                  @update:white="setLevel('white', $event)"
+                  @update:black="setBlack"
+                  @update:white="setWhite"
                 />
                 <div class="text-caption text-medium-emphasis mt-1">
                   {{ channelNames(image).join(' / ') }} · drag the handles to set black / white

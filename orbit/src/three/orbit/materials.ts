@@ -1,4 +1,4 @@
-import { Color, MeshLambertMaterial, SRGBColorSpace, TextureLoader, type Texture } from 'three'
+import { SRGBColorSpace, TextureLoader, type Texture } from 'three'
 
 const loader = new TextureLoader()
 
@@ -19,17 +19,23 @@ export async function loadColorTexture(
 }
 
 /**
- * Sun-lit day-side Earth material (simple Lambert shading; the day/night shader
- * replaces this in the visual pass). Shows a flat placeholder colour until a map
- * is assigned, so the globe is visible while the texture streams in.
+ * Day / night compositing shared by the globe and the ground-track map, so both
+ * draw the same terminator.
+ *
+ *   daylight(sinElev): 1 with the Sun above the apparent horizon (+0.83°:
+ *   refraction + solar radius), 0 below civil twilight (−6°), smooth between.
+ *   sinElev = dot(surface normal, unit vector to the Sun).
+ *
+ *   nightSide(day, lights): city lights over a very dim day map (so coastlines
+ *   stay faintly readable).
+ *
+ * Textures are sRGB (decoded on sampling, linear maths here).
  */
-export function createEarthDayMaterial(): MeshLambertMaterial {
-  return new MeshLambertMaterial({ color: new Color(0x1d3557) })
-}
-
-/** Assign a colour map to a material and reset the placeholder tint. */
-export function applyColorMap(material: MeshLambertMaterial, map: Texture): void {
-  material.map = map
-  material.color.set(0xffffff)
-  material.needsUpdate = true
-}
+export const DAY_NIGHT_GLSL = /* glsl */ `
+  float daylight(float sinElev) {
+    return smoothstep(-0.1045, 0.0145, sinElev);
+  }
+  vec3 nightSide(vec3 day, vec3 lights) {
+    return day * 0.06 + lights;
+  }
+`

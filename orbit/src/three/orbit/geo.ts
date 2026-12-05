@@ -64,3 +64,28 @@ export class EarthFixedFrame {
 }
 
 const Z_AXIS = Object.freeze(new Vector3(0, 0, 1))
+
+/**
+ * Lon / lat (degrees) of the point directly under a body, from its Earth-fixed
+ * direction: where the surface normal points at it (exact for the Sun; for the
+ * Moon the geocentric / geodetic difference is < 0.2°, below label precision).
+ */
+export function subPoint(dirFixed: Vector3, out: LonLat): LonLat {
+  const len = dirFixed.length()
+  out.lon = Math.atan2(dirFixed.y, dirFixed.x) * RAD
+  out.lat = Math.asin(len > 0 ? Math.min(Math.max(dirFixed.z / len, -1), 1) : 0) * RAD
+  return out
+}
+
+/**
+ * Lunar phase as the fraction of a synodic month since new Moon (0 new, 0.25 first
+ * quarter, 0.5 full, 0.75 last quarter), from the Sun→Moon angle around the
+ * ecliptic pole. Inputs are Earth-centred EME2000 positions.
+ */
+export function moonPhase(sun: Vector3, moon: Vector3, eclipticPole: Vector3): number {
+  _cross.crossVectors(sun, moon)
+  const angle = Math.atan2(_cross.dot(eclipticPole), sun.dot(moon))
+  return (angle / (2 * Math.PI) + 1) % 1
+}
+
+const _cross = new Vector3()
