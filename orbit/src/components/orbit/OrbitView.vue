@@ -99,7 +99,10 @@ function setCameraMode(m: CameraMode): void {
   cameraMode.value = m
 }
 
-/** 3D rendering: exposure (EV), bloom, tone curve, atmosphere; saved in localStorage. */
+/**
+ * 3D rendering: auto-exposure, exposure (EV; a compensation while auto-exposure is
+ * on), bloom, tone curve, atmosphere; saved in localStorage.
+ */
 const graphics = shallowRef<GraphicsSettings>(loadGraphicsOptions())
 function updateGraphics(patch: Partial<GraphicsSettings>): void {
   graphics.value = { ...graphics.value, ...patch }
@@ -119,6 +122,9 @@ function resetBloom(): void {
 }
 function formatBloom(v: number): string {
   return v === 0 ? 'off' : v.toFixed(2)
+}
+function setAutoExposure(v: boolean | null): void {
+  updateGraphics({ autoExposure: v === true })
 }
 function setAtmosphere(v: boolean | null): void {
   updateGraphics({ atmosphere: v === true })
@@ -237,8 +243,24 @@ const DEBUG_LEGEND = [
             />
             <div>
               <div class="text-overline">Rendering (3D)</div>
-              <div class="d-flex align-center ga-2">
-                <span class="text-body-2 slider-label">Exposure</span>
+              <v-switch
+                :model-value="graphics.autoExposure"
+                :disabled="mode !== 'globe'"
+                label="Auto exposure"
+                title="Adapt to what is in view: stars come out away from the sunlit Earth"
+                @update:model-value="setAutoExposure"
+              />
+              <div
+                class="d-flex align-center ga-2"
+                :title="
+                  graphics.autoExposure
+                    ? 'Compensation added to the automatic exposure'
+                    : 'Fixed exposure'
+                "
+              >
+                <span class="text-body-2 slider-label">{{
+                  graphics.autoExposure ? 'Exp. comp.' : 'Exposure'
+                }}</span>
                 <v-slider
                   :model-value="graphics.exposureEv"
                   :min="EXPOSURE_RANGE.min"

@@ -1,7 +1,11 @@
 import { DEFAULT_HDR_SETTINGS, type ToneMap } from '../../three/core/hdr-pipeline'
 import type { GraphicsSettings } from '../../three/orbit/globe-view'
 
-export const DEFAULT_GRAPHICS: GraphicsSettings = { ...DEFAULT_HDR_SETTINGS, atmosphere: true }
+export const DEFAULT_GRAPHICS: GraphicsSettings = {
+  ...DEFAULT_HDR_SETTINGS,
+  atmosphere: true,
+  autoExposure: true,
+}
 
 /** localStorage key (namespaced to this tool; COSMOS tools share an origin). */
 const STORAGE_KEY = 'orbit-tool.orbit-view.graphics.v1'
@@ -30,7 +34,7 @@ export function loadGraphicsOptions(): GraphicsSettings {
     if (raw === null) return { ...DEFAULT_GRAPHICS }
     const saved: unknown = JSON.parse(raw)
     if (typeof saved !== 'object' || saved === null) return { ...DEFAULT_GRAPHICS }
-    const { exposureEv, bloomStrength, bloom, toneMap, atmosphere } = saved as Record<
+    const { exposureEv, bloomStrength, bloom, toneMap, atmosphere, autoExposure } = saved as Record<
       string,
       unknown
     >
@@ -47,6 +51,8 @@ export function loadGraphicsOptions(): GraphicsSettings {
           : DEFAULT_HDR_SETTINGS.bloomStrength,
       toneMap: isToneMap(toneMap) ? toneMap : DEFAULT_HDR_SETTINGS.toneMap,
       atmosphere: typeof atmosphere === 'boolean' ? atmosphere : DEFAULT_GRAPHICS.atmosphere,
+      autoExposure:
+        typeof autoExposure === 'boolean' ? autoExposure : DEFAULT_GRAPHICS.autoExposure,
     }
   } catch {
     return { ...DEFAULT_GRAPHICS } // storage blocked or bad JSON

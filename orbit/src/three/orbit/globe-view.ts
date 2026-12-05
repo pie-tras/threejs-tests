@@ -7,14 +7,15 @@ import { stateAt } from './orbit-state'
 import type { SatelliteTrack } from './satellite-track'
 import { DebugOverlay, EARTH_ARC_HALF_SPAN_MS } from './debug-overlay'
 import { Earth } from './earth'
-import { Moon } from './moon'
+import { Moon, MOON_RADIUS_KM } from './moon'
 import { Satellite } from './satellite'
-import { Sun } from './sun'
+import { Sun, SUN_RADIUS_KM } from './sun'
 import { SceneView, type SceneViewOptions } from '../core/scene-view'
 import { HdrPipeline, LAYER, type HdrSettings } from '../core/hdr-pipeline'
 import { DATA, joinUrl, Ktx2TextureLoader } from '../core/ktx2'
 import { setLayerDeep } from '../core/util'
 import { StarField } from './starfield'
+import { AutoExposure } from './auto-exposure'
 import { AtmosphereShell, createTransmittanceLut, renderTransmittanceLut } from './atmosphere'
 import { sphereOccluder } from '../core/label-layer'
 import { geodeticToEcef, moonPhase } from './geo'
@@ -95,9 +96,14 @@ export interface GlobeViewOptions extends SceneViewOptions {
  */
 export type CameraUp = 'ecliptic' | 'equatorial'
 
-/** Rendering settings: the HDR pipeline's plus the atmosphere on / off. */
+/**
+ * Rendering settings: the HDR pipeline's plus the atmosphere on / off and
+ * auto-exposure. With auto-exposure on, `exposureEv` is a compensation added to
+ * the metered exposure; off, it is the exposure.
+ */
 export interface GraphicsSettings extends HdrSettings {
   atmosphere: boolean
+  autoExposure: boolean
 }
 
 /** See GlobeView.setCameraMode. */
@@ -134,10 +140,10 @@ const SAT_GEOMETRY_REFRESH_MS = 1000
 
 /**
  * Star map radiance scale against the rest of the HDR scene (sunlit surface ~ 1).
- * Chosen so stars are faint but visible at 0 EV with the sunlit Earth in view;
- * auto-exposure will make them vanish / brighten as the eye would.
+ * Below black at 0 EV (sunlit Earth exposed), clear once auto-exposure opens up
+ * for the night side or deep space (see AutoExposure).
  */
-const STAR_INTENSITY = 0.12
+const STAR_INTENSITY = 0.03
 
 /** Camera distance from the spacecraft when following starts (if farther). */
 const FOLLOW_DISTANCE_KM = 2500
@@ -193,6 +199,10 @@ export class GlobeView extends SceneView<PerspectiveCamera> {
   readonly hdr: HdrPipeline
   readonly stars = new StarField()
   readonly atmosphere: AtmosphereShell
+  readonly autoExposure = new AutoExposure()
+  private autoExposureOn: boolean
+  /** Auto-exposure still easing towards its target: keep rendering. */
+  private adapting = false
   private readonly ktx2: Ktx2TextureLoader
 
   private readonly ephemeris: EphemerisCache | undefined
@@ -247,6 +257,9 @@ export class GlobeView extends SceneView<PerspectiveCamera> {
       this.viewport.setRenderFunction(null)
       this.hdr.dispose()
     })
+    // Meter just before each render, with the camera where it will be drawn from.
+    this.autoExposureOn = options.graphics?.autoExposure ?? true
+    this.onDispose(this.viewport.onRender(() => this.updateExposure(), null))
 
     this.ktx2 = new Ktx2TextureLoader(renderer, joinUrl(options.assetBaseUrl, 'basis/'))
     this.onDispose(() => this.ktx2.dispose())
@@ -359,7 +372,7 @@ export class GlobeView extends SceneView<PerspectiveCamera> {
         // The tracking camera is re-placed every frame too: a resize changes the
         // distance the full disk needs, and controls must not drift it.
         const placed = this.placeTrackingCamera()
-        return this.keepCameraAboveSurface() || placed
+        return this.keepCameraAboveSurface() || placed || this.adapting
       }),
     )
   }
@@ -559,12 +572,35 @@ export class GlobeView extends SceneView<PerspectiveCamera> {
     this.viewport.requestRender()
   }
 
-  /** Exposure (EV), bloom, tone curve and atmosphere. */
+  /** Exposure (EV), auto-exposure, bloom, tone curve and atmosphere. */
   setGraphics(settings: Partial<GraphicsSettings>): void {
-    const { atmosphere, ...hdr } = settings
+    const { atmosphere, autoExposure, ...hdr } = settings
     this.hdr.setSettings(hdr)
     if (atmosphere !== undefined) this.setAtmosphere(atmosphere)
+    if (autoExposure !== undefined && autoExposure !== this.autoExposureOn) {
+      this.autoExposureOn = autoExposure
+      this.autoExposure.reset()
+    }
     this.viewport.requestRender()
+  }
+
+  /** Step auto-exposure (before each render); off, the offset is 0. */
+  private updateExposure(): void {
+    if (!this.autoExposureOn) {
+      this.hdr.adaptationEv = 0
+      this.adapting = false
+      return
+    }
+    this.adapting = this.autoExposure.update({
+      camera: this.camera,
+      sunDirection: this.earth.sunDirection,
+      earthRadiusKm: EARTH_RADIUS_KM,
+      moonPositionKm: this.moon.object.visible ? this.moon.object.position : null,
+      moonRadiusKm: MOON_RADIUS_KM,
+      sunPositionKm: this.sun.object.visible ? this.sun.positionKm : null,
+      sunRadiusKm: SUN_RADIUS_KM,
+    })
+    this.hdr.adaptationEv = this.autoExposure.ev
   }
 
   private setAtmosphere(on: boolean): void {

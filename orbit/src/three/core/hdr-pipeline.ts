@@ -122,6 +122,8 @@ function outputMaterial(): ShaderMaterial {
  */
 export class HdrPipeline {
   readonly settings: HdrSettings
+  /** Extra exposure (stops) on top of `settings.exposureEv`, e.g. from auto-exposure. */
+  adaptationEv = 0
 
   private readonly hdr: WebGLRenderTarget
   private readonly ldr: WebGLRenderTarget
@@ -150,9 +152,9 @@ export class HdrPipeline {
     this.outputMat.uniforms['tLdr']!.value = this.ldr.texture
   }
 
-  /** Linear exposure multiplier (2^ev). */
+  /** Linear exposure multiplier: 2^(settings.exposureEv + adaptationEv). */
   get exposure(): number {
-    return 2 ** this.settings.exposureEv
+    return 2 ** (this.settings.exposureEv + this.adaptationEv)
   }
 
   /** The scene-referred HDR image after the last render (e.g. for metering). */

@@ -22,6 +22,7 @@ src/three/              framework-agnostic three.js code
   orbit/
     globe-view.ts       GlobeView: Earth, Moon, Sun, stars, OEM spacecraft in 3D (EME2000)
     starfield.ts        star cube map background (HDR, EME2000)
+    auto-exposure.ts    analytic exposure meter + eye-like adaptation
     ground-track-view.ts GroundTrackView: day map + night overlay, sub-satellite tracks
     ephemeris*.ts       ephemeris API client, chunk cache, per-view follower
     geo.ts              EME2000 → Earth-fixed near an epoch, ECEF ↔ geodetic (WGS84)
@@ -73,8 +74,19 @@ The globe is rendered with real brightness ratios and then exposed like a camera
    also on `LAYER.OCCLUDER` and redrawn depth-only first.
 5. Output to the screen with sRGB encoding.
 
-**View options → Rendering (3D)** has exposure (−4…+4 EV, click the value to
-reset), bloom strength (0 = off), the atmosphere and the tone curve. They're saved in `localStorage` under
+**Auto-exposure** (`auto-exposure.ts`): each frame, a 24 × 14 grid of view rays
+is cast on the CPU against the Earth and Moon spheres. Each hit is given a rough
+radiance: the sunlit day albedo × cos(Sun angle), a faint value for the night side,
+or the Moon's albedo. An unhidden Sun in frame counts for a little more. From the
+mean, the exposure opens up from 0 EV (sunlit Earth fills the view) to +3 EV (deep
+space), at half the metered difference so a lit crescent doesn't blow out. It eases
+there (0.5 s brightening, 0.25 s darkening) and the render loop idles once it has
+settled. No GPU readback is needed. With lit ground in view the stars fall below
+black; on the night side and in deep space they come out.
+
+**View options → Rendering (3D)** has auto-exposure (on by default), exposure
+(−4…+4 EV; compensation on top of auto-exposure while it's on; click the value
+to reset), bloom strength (0 = off), the atmosphere and the tone curve. They're saved in `localStorage` under
 `orbit-tool.orbit-view.graphics.v1`.
 
 **Earth surface** (`earth.ts`), in the same radiance units:
@@ -117,7 +129,8 @@ reset), bloom strength (0 = off), the atmosphere and the tone curve. They're sav
 
 Stars come from NASA's Deep Star Maps 2020 as an HDR cube map in the EME2000 frame,
 sampled with the view direction, so constellations sit where they are in the sky.
-They're scaled to be faint next to the sunlit Earth at 0 EV.
+They're scaled to vanish next to the sunlit Earth at 0 EV and show at the +2…+3 EV
+that auto-exposure uses away from it.
 
 ### Labels, ground stations, target
 
