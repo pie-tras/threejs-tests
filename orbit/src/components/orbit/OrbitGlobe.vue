@@ -12,6 +12,7 @@ import { LABEL_IDS, type GroundStation } from '../../three/orbit/labels'
 import type { SimClock } from '../../three/orbit/sim-clock'
 import { useSceneView } from '../../three/vue/useSceneView'
 import { occludedAttr, type LabelOptions } from './label-options'
+import type { HdrSettings } from '../../three/core/hdr-pipeline'
 import { moonIcon, moonOctant } from './moon-icons'
 import TargetReadout from './TargetReadout.vue'
 
@@ -32,6 +33,8 @@ const props = defineProps<{
   cameraMode: CameraMode
   cameraKey: string | null
   labelOptions: LabelOptions
+  /** Exposure / bloom / tone curve. */
+  graphics: HdrSettings
   cameraUp: CameraUp
   debug: boolean
   stats: boolean
@@ -67,12 +70,13 @@ const view = useSceneView(
   container,
   (el) =>
     new GlobeView(el, {
-      textureBaseUrl: `${import.meta.env.BASE_URL}textures/`,
+      assetBaseUrl: import.meta.env.BASE_URL,
       ephemeris: props.ephemeris,
       onEphemerisStatus,
       onMoonPhase,
       timeSource: props.clock,
       cameraUp: props.cameraUp,
+      hdr: props.graphics,
       debug: props.debug,
       stats: props.stats,
     }),
@@ -107,6 +111,10 @@ watch(
 watch(
   () => [props.cameraMode, props.cameraKey] as const,
   ([mode, key]) => view.value?.setCameraMode(mode, key),
+)
+watch(
+  () => props.graphics,
+  (g) => view.value?.setHdrSettings(g),
 )
 watch(
   () => props.cameraUp,

@@ -20,6 +20,14 @@ import {
   type LabelOptions,
 } from './label-options'
 import LabelOptionRow from './LabelOptionRow.vue'
+import {
+  EXPOSURE_RANGE,
+  isToneMap,
+  loadGraphicsOptions,
+  saveGraphicsOptions,
+  TONE_MAPS,
+} from './graphics-options'
+import type { HdrSettings } from '../../three/core/hdr-pipeline'
 import TargetCard from './TargetCard.vue'
 import TargetSelect from './TargetSelect.vue'
 import TelemetryHud from './TelemetryHud.vue'
@@ -87,6 +95,28 @@ watch(target, (t) => {
 })
 function setCameraMode(m: CameraMode): void {
   cameraMode.value = m
+}
+
+/** 3D rendering: exposure (EV), bloom and tone curve; saved in localStorage. */
+const graphics = shallowRef<HdrSettings>(loadGraphicsOptions())
+function updateGraphics(patch: Partial<HdrSettings>): void {
+  graphics.value = { ...graphics.value, ...patch }
+  saveGraphicsOptions(graphics.value)
+}
+function setExposure(v: unknown): void {
+  if (typeof v === 'number' && Number.isFinite(v)) updateGraphics({ exposureEv: v })
+}
+function resetExposure(): void {
+  updateGraphics({ exposureEv: 0 })
+}
+function setBloom(v: boolean | null): void {
+  updateGraphics({ bloom: v === true })
+}
+function selectToneMap(v: unknown): void {
+  if (isToneMap(v)) updateGraphics({ toneMap: v })
+}
+function formatEv(v: number): string {
+  return `${v > 0 ? '+' : ''}${v.toFixed(2)} EV`
 }
 
 const labelOptions = shallowRef<LabelOptions>(loadLabelOptions())
@@ -195,6 +225,44 @@ const DEBUG_LEGEND = [
               @update:model-value="setStats"
             />
             <div>
+              <div class="text-overline">Rendering (3D)</div>
+              <div class="d-flex align-center ga-2">
+                <span class="text-body-2">Exposure</span>
+                <v-slider
+                  :model-value="graphics.exposureEv"
+                  :min="EXPOSURE_RANGE.min"
+                  :max="EXPOSURE_RANGE.max"
+                  :step="EXPOSURE_RANGE.step"
+                  :disabled="mode !== 'globe'"
+                  hide-details
+                  aria-label="Exposure"
+                  @update:model-value="setExposure"
+                />
+                <v-btn
+                  size="small"
+                  variant="text"
+                  class="ev"
+                  :disabled="mode !== 'globe'"
+                  :text="formatEv(graphics.exposureEv)"
+                  title="Reset to 0 EV"
+                  @click="resetExposure"
+                />
+              </div>
+              <v-switch
+                :model-value="graphics.bloom"
+                :disabled="mode !== 'globe'"
+                label="Bloom (glow around bright light)"
+                @update:model-value="setBloom"
+              />
+              <v-select
+                :model-value="graphics.toneMap"
+                :items="TONE_MAPS"
+                :disabled="mode !== 'globe'"
+                label="Tone curve"
+                @update:model-value="selectToneMap"
+              />
+            </div>
+            <div>
               <div class="text-overline">Labels</div>
               <v-table density="compact" class="label-options">
                 <thead>
@@ -244,6 +312,7 @@ const DEBUG_LEGEND = [
             :camera-mode="cameraMode"
             :camera-key="target?.track.key ?? null"
             :label-options="labelOptions"
+            :graphics="graphics"
             :camera-up="cameraUp"
             :debug="debug"
             :stats="stats"
@@ -348,6 +417,11 @@ const DEBUG_LEGEND = [
   top: 0;
   left: 50%;
   transform: translateX(-50%);
+}
+.ev {
+  min-width: 84px;
+  font-variant-numeric: tabular-nums;
+  text-transform: none;
 }
 .label-options {
   background: transparent;

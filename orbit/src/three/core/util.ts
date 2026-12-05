@@ -10,6 +10,11 @@ import {
   type BufferGeometry,
 } from 'three'
 
+/** Put `root` and everything under it on exactly one layer (layers aren't inherited). */
+export function setLayerDeep(root: Object3D, layer: number): void {
+  root.traverse((obj) => obj.layers.set(layer))
+}
+
 /** Dispose every geometry, material and texture reachable from `root`. */
 export function disposeObject(root: Object3D): void {
   const geometries = new Set<BufferGeometry>()

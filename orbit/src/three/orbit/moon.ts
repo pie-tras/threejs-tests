@@ -7,6 +7,7 @@ import {
   type Vector3,
 } from 'three'
 import { disposeObject } from '../core/util'
+import { LAYER } from '../core/hdr-pipeline'
 
 /** IAU mean lunar radius. */
 export const MOON_RADIUS_KM = 1737.4
@@ -27,6 +28,7 @@ export class Moon {
   constructor(radiusKm = MOON_RADIUS_KM) {
     const mesh = new Mesh(new SphereGeometry(radiusKm, 64, 32), this.material)
     mesh.name = 'moon-surface'
+    mesh.layers.enable(LAYER.OCCLUDER) // hides orbit lines behind it (HdrPipeline)
     // SphereGeometry is Y-up with u=0.5 on +X; +90° about X puts the poles on Z.
     mesh.rotation.x = Math.PI / 2
 

@@ -11,6 +11,10 @@ import { Moon } from './moon'
 import { Satellite } from './satellite'
 import { Sun } from './sun'
 import { SceneView, type SceneViewOptions } from '../core/scene-view'
+import { HdrPipeline, LAYER, type HdrSettings } from '../core/hdr-pipeline'
+import { DATA, joinUrl, Ktx2TextureLoader } from '../core/ktx2'
+import { setLayerDeep } from '../core/util'
+import { StarField } from './starfield'
 import { sphereOccluder } from '../core/label-layer'
 import { geodeticToEcef, moonPhase } from './geo'
 import { LABEL_IDS, type GroundStation } from './labels'
@@ -58,8 +62,13 @@ const CONTROL_SETTINGS = {
 // Optional fields accept an explicit `undefined` (exactOptionalPropertyTypes) so
 // hosts can forward their own optional props without spreading conditionally.
 export interface GlobeViewOptions extends SceneViewOptions {
-  /** Base URL for texture assets, e.g. `${import.meta.env.BASE_URL}textures/`. */
-  textureBaseUrl: string
+  /**
+   * Base URL of the static assets (`textures/*.ktx2`, `basis/` transcoder), e.g.
+   * `import.meta.env.BASE_URL`, or `__BASE_URL__ + '/'` in a COSMOS tool.
+   */
+  assetBaseUrl: string
+  /** Initial exposure / bloom / tone curve (see HdrPipeline). */
+  hdr?: Partial<HdrSettings> | undefined
   /** Ephemeris data; may be shared between renderers. Without it Earth stays unrotated. */
   ephemeris?: EphemerisCache | undefined
   /** Called when ephemeris availability for the current time changes. */
@@ -117,6 +126,13 @@ interface SatelliteEntry {
 /** Path and osculating orbit are rebuilt at most this often (sim time); the marker every frame. */
 const SAT_GEOMETRY_REFRESH_MS = 1000
 
+/**
+ * Star map radiance scale against the rest of the HDR scene (sunlit surface ~ 1).
+ * Chosen so stars are faint but visible at 0 EV with the sunlit Earth in view;
+ * auto-exposure will make them vanish / brighten as the eye would.
+ */
+const STAR_INTENSITY = 0.12
+
 /** Camera distance from the spacecraft when following starts (if farther). */
 const FOLLOW_DISTANCE_KM = 2500
 /** Closest zoom while following (the craft is a point; closer shows nothing new). */
@@ -168,6 +184,9 @@ export class GlobeView extends SceneView<PerspectiveCamera> {
   private readonly satellites = new Map<string, SatelliteEntry>()
   private timeSource: TimeSource | null = null
   readonly debugOverlay: DebugOverlay
+  readonly hdr: HdrPipeline
+  readonly stars = new StarField()
+  private readonly ktx2: Ktx2TextureLoader
 
   private readonly ephemeris: EphemerisCache | undefined
   private readonly follower: EphemerisFollower | null
@@ -211,9 +230,40 @@ export class GlobeView extends SceneView<PerspectiveCamera> {
     this.viewport.canvas.addEventListener('wheel', onWheel, { passive: false })
     this.onDispose(() => this.viewport.canvas.removeEventListener('wheel', onWheel))
 
+    // HDR rendering: scene radiance -> bloom -> exposure / tone curve, with orbit
+    // lines and markers drawn afterwards in their exact colours (LAYER.OVERLAY).
+    this.hdr = new HdrPipeline(options.hdr)
+    this.hdr.setSize(this.viewport.size.pixelWidth, this.viewport.size.pixelHeight)
+    this.viewport.setRenderFunction(this.hdr.render)
+    this.onDispose(this.viewport.onResize((s) => this.hdr.setSize(s.pixelWidth, s.pixelHeight)))
+    this.onDispose(() => {
+      this.viewport.setRenderFunction(null)
+      this.hdr.dispose()
+    })
+
+    this.ktx2 = new Ktx2TextureLoader(renderer, joinUrl(options.assetBaseUrl, 'basis/'))
+    this.onDispose(() => this.ktx2.dispose())
+    const textures = joinUrl(options.assetBaseUrl, 'textures/')
+
+    this.stars.setIntensity(STAR_INTENSITY)
+    this.scene.add(this.stars.mesh)
+    this.ktx2.load(joinUrl(textures, 'stars.ktx2'), { colorSpace: DATA }).then(
+      (t) => {
+        if (this.disposed) {
+          t.dispose()
+          return
+        }
+        this.stars.setTexture(t)
+        this.viewport.requestRender()
+      },
+      (err: unknown) => console.error('[GlobeView] failed to load the star map', err),
+    )
+    this.onDispose(() => this.stars.dispose())
+
     this.earth = new Earth({
-      dayTextureUrl: joinUrl(options.textureBaseUrl, 'day3600x1800.jpg'),
-      nightTextureUrl: joinUrl(options.textureBaseUrl, 'night3600x1800.jpg'),
+      loader: this.ktx2,
+      dayTextureUrl: joinUrl(textures, 'earth-day.ktx2'),
+      nightTextureUrl: joinUrl(textures, 'earth-night.ktx2'),
       anisotropy: renderer.capabilities.getMaxAnisotropy(),
     })
     this.scene.add(this.earth.object)
@@ -232,6 +282,8 @@ export class GlobeView extends SceneView<PerspectiveCamera> {
     this.debugOverlay = new DebugOverlay()
     this.scene.add(this.debugOverlay.world)
     this.earth.object.add(this.debugOverlay.body) // follows Earth's live orientation
+    setLayerDeep(this.debugOverlay.world, LAYER.OVERLAY)
+    setLayerDeep(this.debugOverlay.body, LAYER.OVERLAY)
     this.debugOverlay.setVisible(options.debug ?? false)
 
     // Labels show only with a direct line of sight (a hair inside the globe, so
@@ -482,6 +534,12 @@ export class GlobeView extends SceneView<PerspectiveCamera> {
     this.viewport.requestRender()
   }
 
+  /** Exposure (EV), bloom and tone curve. */
+  setHdrSettings(settings: Partial<HdrSettings>): void {
+    this.hdr.setSettings(settings)
+    this.viewport.requestRender()
+  }
+
   setDebug(enabled: boolean): void {
     this.debugOverlay.setVisible(enabled)
     this.updateDebugPaths()
@@ -636,8 +694,4 @@ function pathHalfSpanMs(track: SatelliteTrack, t: number): number {
 
 function upVector(up: CameraUp): Readonly<Vector3> {
   return up === 'ecliptic' ? ECLIPTIC_POLE : J2000_POLE
-}
-
-function joinUrl(base: string, path: string): string {
-  return base.endsWith('/') ? base + path : `${base}/${path}`
 }

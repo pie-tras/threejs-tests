@@ -15,9 +15,13 @@ src/three/              framework-agnostic three.js code
     stats-overlay.ts    three.js Stats + renderer.info in the view's corners
     label-layer.ts      HTML labels at world points (host markup, scene placement,
                         optional line-of-sight occluder)
+    hdr-pipeline.ts     HDR rendering: float target, bloom, exposure + tone curve,
+                        overlay pass after tone mapping (render layers)
+    ktx2.ts             shared KTX2 (Basis Universal) texture loader
     util.ts             disposal, reusable line buffers
   orbit/
-    globe-view.ts       GlobeView: Earth, Moon, Sun, OEM spacecraft in 3D (EME2000)
+    globe-view.ts       GlobeView: Earth, Moon, Sun, stars, OEM spacecraft in 3D (EME2000)
+    starfield.ts        star cube map background (HDR, EME2000)
     ground-track-view.ts GroundTrackView: day map + night overlay, sub-satellite tracks
     ephemeris*.ts       ephemeris API client, chunk cache, per-view follower
     geo.ts              EME2000 → Earth-fixed near an epoch, ECEF ↔ geodetic (WGS84)
@@ -48,6 +52,34 @@ resources, stops drawing while hidden, and resizes correctly when shown again.
 The two orbit modes read the same `SimClock` and share the `EphemerisCache` and the
 `SatelliteTrack`s (created per OEM by `useOemLibrary`), so switching mode refetches
 nothing.
+
+### HDR rendering (3D globe)
+
+The globe is rendered with real brightness ratios and then exposed like a camera
+(`core/hdr-pipeline.ts`, hooked in through `Viewport.setRenderFunction`):
+
+1. The scene (Earth, Moon, Sun, stars) is drawn into a half-float target (4× MSAA).
+   Values are linear radiance with a sunlit white surface at about 1; the Sun's
+   disc is 300.
+2. Bloom (`UnrealBloomPass`): whatever exceeds a display-brightness threshold glows.
+   The threshold is divided by the exposure, so the same on-screen brightness
+   blooms at any exposure.
+3. Exposure (2^EV), then a tone curve, into a second half-float target. The curve
+   defaults to Khronos PBR Neutral, which keeps the NASA imagery's colours; AgX and
+   ACES are selectable.
+4. Overlays are drawn after tone mapping, so their colours match the panel legend
+   whatever the exposure. That covers orbit lines, markers and debug axes:
+   `LAYER.OVERLAY` objects. They still hide behind Earth and the Moon: those are
+   also on `LAYER.OCCLUDER` and redrawn depth-only first.
+5. Output to the screen with sRGB encoding.
+
+**View options → Rendering (3D)** has exposure (−4…+4 EV, click the value to
+reset), bloom and the tone curve. They're saved in `localStorage` under
+`orbit-tool.orbit-view.graphics.v1`.
+
+Stars come from NASA's Deep Star Maps 2020 as an HDR cube map in the EME2000 frame,
+sampled with the view direction, so constellations sit where they are in the sky.
+They're scaled to be faint next to the sunlit Earth at 0 EV.
 
 ### Labels, ground stations, target
 
@@ -162,6 +194,18 @@ cargo run --release -- check                       # optional: verify frame conv
 Globe, Moon and star textures are KTX2 files in `public/textures/`, generated from
 NASA sources with the scripts in [`tools/textures/`](tools/textures/README.md)
 (only the generated files are committed).
+
+They stay compressed on the GPU, which needs the Basis transcoder
+(`public/basis/basis_transcoder.{js,wasm}`, copied from three). Re-copy it after
+upgrading three, since its version must match three's `KTX2Loader`:
+
+```bash
+npm run sync:basis
+```
+
+Views take an `assetBaseUrl` (`import.meta.env.BASE_URL` here). In a COSMOS tool,
+pass the `__BASE_URL__` define plus `/`: Vite copies `public/` into the tool's
+output folder, so `textures/` and `basis/` resolve the same way.
 
 ### OEMs
 

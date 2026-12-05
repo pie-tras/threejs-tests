@@ -9,14 +9,18 @@ import {
   type Quaternion,
   type Texture,
 } from 'three'
-import { DAY_NIGHT_GLSL, loadColorTexture } from './materials'
+import { DAY_NIGHT_GLSL } from './materials'
+import { COLOR, type Ktx2TextureLoader } from '../core/ktx2'
+import { LAYER } from '../core/hdr-pipeline'
 import { disposeObject } from '../core/util'
 import { EARTH_RADIUS_KM } from './frames'
 
 export interface EarthOptions {
-  /** URL of the equirectangular day texture. */
+  /** Loads the KTX2 maps (shared per renderer). */
+  loader: Ktx2TextureLoader
+  /** URL of the equirectangular day texture (.ktx2). */
   dayTextureUrl: string
-  /** URL of the equirectangular night-lights texture. */
+  /** URL of the equirectangular night-lights texture (.ktx2). */
   nightTextureUrl: string
   anisotropy?: number
   radius?: number
@@ -60,9 +64,11 @@ const FRAGMENT = /* glsl */ `
   ${DAY_NIGHT_GLSL}
 
   void main() {
+    // KTX2 maps are stored top row first: flip v (see core/ktx2.ts).
+    vec2 uv = vec2(vUv.x, 1.0 - vUv.y);
     float sinElev = dot(normalize(vNormalWorld), uSunDir);
-    vec3 day = uHasDay ? texture2D(uDay, vUv).rgb : uPlaceholder;
-    vec3 lights = uHasNight ? texture2D(uNight, vUv).rgb : vec3(0.0);
+    vec3 day = uHasDay ? texture2D(uDay, uv).rgb : uPlaceholder;
+    vec3 lights = uHasNight ? texture2D(uNight, uv).rgb : vec3(0.0);
     vec3 lit = day * (0.3 + 0.7 * max(sinElev, 0.0));
     gl_FragColor = vec4(mix(nightSide(day, lights), lit, daylight(sinElev)), 1.0);
     #include <colorspace_fragment>
@@ -112,6 +118,7 @@ export class Earth {
     })
     const mesh = new Mesh(geometry, this.material)
     mesh.name = 'earth-surface'
+    mesh.layers.enable(LAYER.OCCLUDER) // hides orbit lines behind it (HdrPipeline)
     // SphereGeometry is Y-up with u=0.5 (0° lon) on +X. Rotating +90° about X takes
     // its poles onto Z and 90°E onto +Y, giving the frame described above.
     mesh.rotation.x = Math.PI / 2
@@ -121,8 +128,8 @@ export class Earth {
 
     const anisotropy = options.anisotropy
     this.ready = Promise.all([
-      this.loadMap(options.dayTextureUrl, anisotropy, 'uDay', 'uHasDay'),
-      this.loadMap(options.nightTextureUrl, anisotropy, 'uNight', 'uHasNight'),
+      this.loadMap(options.loader, options.dayTextureUrl, anisotropy, 'uDay', 'uHasDay'),
+      this.loadMap(options.loader, options.nightTextureUrl, anisotropy, 'uNight', 'uHasNight'),
     ]).then(() => undefined)
   }
 
@@ -145,12 +152,13 @@ export class Earth {
   }
 
   private async loadMap(
+    loader: Ktx2TextureLoader,
     url: string,
     anisotropy: number | undefined,
     map: 'uDay' | 'uNight',
     flag: 'uHasDay' | 'uHasNight',
   ): Promise<void> {
-    const texture = await loadColorTexture(url, { anisotropy })
+    const texture = await loader.load(url, { colorSpace: COLOR, anisotropy })
     if (this.disposed) {
       texture.dispose()
       return
