@@ -15,6 +15,7 @@ import { HdrPipeline, LAYER, type HdrSettings } from '../core/hdr-pipeline'
 import { DATA, joinUrl, Ktx2TextureLoader } from '../core/ktx2'
 import { setLayerDeep } from '../core/util'
 import { StarField } from './starfield'
+import { AtmosphereShell } from './atmosphere'
 import { sphereOccluder } from '../core/label-layer'
 import { geodeticToEcef, moonPhase } from './geo'
 import { LABEL_IDS, type GroundStation } from './labels'
@@ -67,8 +68,8 @@ export interface GlobeViewOptions extends SceneViewOptions {
    * `import.meta.env.BASE_URL`, or `__BASE_URL__ + '/'` in a COSMOS tool.
    */
   assetBaseUrl: string
-  /** Initial exposure / bloom / tone curve (see HdrPipeline). */
-  hdr?: Partial<HdrSettings> | undefined
+  /** Initial rendering settings (exposure, bloom, tone curve, atmosphere). */
+  graphics?: Partial<GraphicsSettings> | undefined
   /** Ephemeris data; may be shared between renderers. Without it Earth stays unrotated. */
   ephemeris?: EphemerisCache | undefined
   /** Called when ephemeris availability for the current time changes. */
@@ -93,6 +94,11 @@ export interface GlobeViewOptions extends SceneViewOptions {
  *  - 'equatorial': J2000 pole (EME2000 Z). Earth's spin axis is ~vertical.
  */
 export type CameraUp = 'ecliptic' | 'equatorial'
+
+/** Rendering settings: the HDR pipeline's plus the atmosphere on / off. */
+export interface GraphicsSettings extends HdrSettings {
+  atmosphere: boolean
+}
 
 /** See GlobeView.setCameraMode. */
 export type CameraMode = 'earth' | 'focus' | 'track'
@@ -186,6 +192,7 @@ export class GlobeView extends SceneView<PerspectiveCamera> {
   readonly debugOverlay: DebugOverlay
   readonly hdr: HdrPipeline
   readonly stars = new StarField()
+  readonly atmosphere: AtmosphereShell
   private readonly ktx2: Ktx2TextureLoader
 
   private readonly ephemeris: EphemerisCache | undefined
@@ -232,7 +239,7 @@ export class GlobeView extends SceneView<PerspectiveCamera> {
 
     // HDR rendering: scene radiance -> bloom -> exposure / tone curve, with orbit
     // lines and markers drawn afterwards in their exact colours (LAYER.OVERLAY).
-    this.hdr = new HdrPipeline(options.hdr)
+    this.hdr = new HdrPipeline(options.graphics)
     this.hdr.setSize(this.viewport.size.pixelWidth, this.viewport.size.pixelHeight)
     this.viewport.setRenderFunction(this.hdr.render)
     this.onDispose(this.viewport.onResize((s) => this.hdr.setSize(s.pixelWidth, s.pixelHeight)))
@@ -264,6 +271,8 @@ export class GlobeView extends SceneView<PerspectiveCamera> {
       loader: this.ktx2,
       dayTextureUrl: joinUrl(textures, 'earth-day.ktx2'),
       nightTextureUrl: joinUrl(textures, 'earth-night.ktx2'),
+      waterTextureUrl: joinUrl(textures, 'earth-water.ktx2'),
+      normalTextureUrl: joinUrl(textures, 'earth-normal.ktx2'),
       anisotropy: renderer.capabilities.getMaxAnisotropy(),
     })
     this.scene.add(this.earth.object)
@@ -271,6 +280,12 @@ export class GlobeView extends SceneView<PerspectiveCamera> {
       () => this.viewport.requestRender(),
       (err: unknown) => console.error('[GlobeView] failed to load Earth textures', err),
     )
+
+    // Sky / limb glow; shares the Earth's Sun direction vector.
+    this.atmosphere = new AtmosphereShell(this.earth.sunDirection)
+    this.scene.add(this.atmosphere.mesh)
+    this.onDispose(() => this.atmosphere.dispose())
+    if (options.graphics?.atmosphere === false) this.setAtmosphere(false)
 
     this.sun = new Sun({ renderDistanceKm: SUN_RENDER_DISTANCE_KM })
     this.scene.add(this.sun.object)
@@ -534,10 +549,17 @@ export class GlobeView extends SceneView<PerspectiveCamera> {
     this.viewport.requestRender()
   }
 
-  /** Exposure (EV), bloom and tone curve. */
-  setHdrSettings(settings: Partial<HdrSettings>): void {
-    this.hdr.setSettings(settings)
+  /** Exposure (EV), bloom, tone curve and atmosphere. */
+  setGraphics(settings: Partial<GraphicsSettings>): void {
+    const { atmosphere, ...hdr } = settings
+    this.hdr.setSettings(hdr)
+    if (atmosphere !== undefined) this.setAtmosphere(atmosphere)
     this.viewport.requestRender()
+  }
+
+  private setAtmosphere(on: boolean): void {
+    this.atmosphere.setVisible(on)
+    this.earth.setLook({ atmosphere: on })
   }
 
   setDebug(enabled: boolean): void {

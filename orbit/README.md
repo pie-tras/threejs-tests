@@ -74,8 +74,32 @@ The globe is rendered with real brightness ratios and then exposed like a camera
 5. Output to the screen with sRGB encoding.
 
 **View options → Rendering (3D)** has exposure (−4…+4 EV, click the value to
-reset), bloom and the tone curve. They're saved in `localStorage` under
+reset), bloom strength (0 = off), the atmosphere and the tone curve. They're saved in `localStorage` under
 `orbit-tool.orbit-view.graphics.v1`.
+
+**Earth surface** (`earth.ts`), in the same radiance units:
+
+- **Land:** the day map × the cosine of the Sun's angle to the terrain normal × the
+  sunlight that gets through the atmosphere. Terrain normals come from
+  `earth-normal.ktx2`, with relief exaggerated 3× (`EarthLook.relief`); their
+  east / north frame is rebuilt from the sphere.
+- **Ocean** (from `earth-water.ktx2`): adds Sun glint with a GGX microfacet model
+  (roughness 0.3, Fresnel with water's F0 of 0.02, so it brightens toward the limb).
+- **Night:** city lights fade in through civil twilight.
+
+**Atmosphere** (`atmosphere.ts`): single scattering, ray-marched per pixel.
+
+- Rayleigh and Mie scattering plus ozone absorption, with standard Earth
+  coefficients (scale heights 8 km and 1.2 km, Mie g 0.8). The top is at 100 km.
+- One GLSL model is used in two places:
+  - The Earth shader reddens and dims the sunlight reaching the ground, then applies
+    haze along the view ray (surface × transmittance + inscattered light).
+  - A shell mesh adds the sky glow for view rays that miss the planet. It draws its
+    inside faces, so it works with the camera inside the atmosphere too.
+- Cost: 16 view samples × 6 sunward samples per pixel (`ATMOSPHERE_DEFINES`).
+- The blue band and orange sunsets are prominent from low orbit. From a
+  whole-Earth view the glow is physically thin (about a pixel), as in DSCOVR
+  photos.
 
 Stars come from NASA's Deep Star Maps 2020 as an HDR cube map in the EME2000 frame,
 sampled with the view direction, so constellations sit where they are in the sky.

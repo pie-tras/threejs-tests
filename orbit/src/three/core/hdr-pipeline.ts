@@ -29,18 +29,22 @@ export type ToneMap = 'agx' | 'aces' | 'neutral'
 export interface HdrSettings {
   /** Exposure in stops (EV): scene radiance × 2^ev before tone mapping. */
   exposureEv: number
-  bloom: boolean
+  /** Bloom amount (UnrealBloomPass strength); 0 turns the pass off. */
+  bloomStrength: number
   toneMap: ToneMap
 }
 
-export const DEFAULT_HDR_SETTINGS: HdrSettings = { exposureEv: 0, bloom: true, toneMap: 'neutral' }
+export const DEFAULT_HDR_SETTINGS: HdrSettings = {
+  exposureEv: 0,
+  bloomStrength: 0.35,
+  toneMap: 'neutral',
+}
 
 /**
  * Bloom picks up what is brighter than this on the display (after exposure), so it
  * tracks exposure changes: only the Sun, specular glints, etc. bloom.
  */
 const BLOOM_DISPLAY_THRESHOLD = 1.6
-const BLOOM_STRENGTH = 0.35
 const BLOOM_RADIUS = 0.5
 
 const TONE_MAP_FN: Record<ToneMap, string> = {
@@ -134,7 +138,12 @@ export class HdrPipeline {
     const targetOptions = { type: HalfFloatType, samples, depthBuffer: true }
     this.hdr = new WebGLRenderTarget(1, 1, targetOptions)
     this.ldr = new WebGLRenderTarget(1, 1, targetOptions)
-    this.bloomPass = new UnrealBloomPass(new Vector2(1, 1), BLOOM_STRENGTH, BLOOM_RADIUS, 1)
+    this.bloomPass = new UnrealBloomPass(
+      new Vector2(1, 1),
+      this.settings.bloomStrength,
+      BLOOM_RADIUS,
+      1,
+    )
     this.toneMapMat = toneMapMaterial(this.settings.toneMap)
     this.toneQuad = new FullScreenQuad(this.toneMapMat)
     this.outputQuad = new FullScreenQuad(this.outputMat)
@@ -183,7 +192,8 @@ export class HdrPipeline {
 
     // 2. Bloom (added into the HDR target). Threshold in scene units, so the same
     // display brightness blooms at any exposure.
-    if (this.settings.bloom) {
+    if (this.settings.bloomStrength > 0) {
+      this.bloomPass.strength = this.settings.bloomStrength
       this.bloomPass.threshold = BLOOM_DISPLAY_THRESHOLD / exposure
       this.bloomPass.render(renderer, null as unknown as WebGLRenderTarget, this.hdr, 0, false)
     }

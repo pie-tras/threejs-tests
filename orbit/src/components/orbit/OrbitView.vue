@@ -21,13 +21,15 @@ import {
 } from './label-options'
 import LabelOptionRow from './LabelOptionRow.vue'
 import {
+  BLOOM_RANGE,
   EXPOSURE_RANGE,
   isToneMap,
   loadGraphicsOptions,
   saveGraphicsOptions,
   TONE_MAPS,
 } from './graphics-options'
-import type { HdrSettings } from '../../three/core/hdr-pipeline'
+import { DEFAULT_HDR_SETTINGS } from '../../three/core/hdr-pipeline'
+import type { GraphicsSettings } from '../../three/orbit/globe-view'
 import TargetCard from './TargetCard.vue'
 import TargetSelect from './TargetSelect.vue'
 import TelemetryHud from './TelemetryHud.vue'
@@ -97,9 +99,9 @@ function setCameraMode(m: CameraMode): void {
   cameraMode.value = m
 }
 
-/** 3D rendering: exposure (EV), bloom and tone curve; saved in localStorage. */
-const graphics = shallowRef<HdrSettings>(loadGraphicsOptions())
-function updateGraphics(patch: Partial<HdrSettings>): void {
+/** 3D rendering: exposure (EV), bloom, tone curve, atmosphere; saved in localStorage. */
+const graphics = shallowRef<GraphicsSettings>(loadGraphicsOptions())
+function updateGraphics(patch: Partial<GraphicsSettings>): void {
   graphics.value = { ...graphics.value, ...patch }
   saveGraphicsOptions(graphics.value)
 }
@@ -109,8 +111,17 @@ function setExposure(v: unknown): void {
 function resetExposure(): void {
   updateGraphics({ exposureEv: 0 })
 }
-function setBloom(v: boolean | null): void {
-  updateGraphics({ bloom: v === true })
+function setBloom(v: unknown): void {
+  if (typeof v === 'number' && Number.isFinite(v)) updateGraphics({ bloomStrength: v })
+}
+function resetBloom(): void {
+  updateGraphics({ bloomStrength: DEFAULT_HDR_SETTINGS.bloomStrength })
+}
+function formatBloom(v: number): string {
+  return v === 0 ? 'off' : v.toFixed(2)
+}
+function setAtmosphere(v: boolean | null): void {
+  updateGraphics({ atmosphere: v === true })
 }
 function selectToneMap(v: unknown): void {
   if (isToneMap(v)) updateGraphics({ toneMap: v })
@@ -227,7 +238,7 @@ const DEBUG_LEGEND = [
             <div>
               <div class="text-overline">Rendering (3D)</div>
               <div class="d-flex align-center ga-2">
-                <span class="text-body-2">Exposure</span>
+                <span class="text-body-2 slider-label">Exposure</span>
                 <v-slider
                   :model-value="graphics.exposureEv"
                   :min="EXPOSURE_RANGE.min"
@@ -248,11 +259,33 @@ const DEBUG_LEGEND = [
                   @click="resetExposure"
                 />
               </div>
+              <div class="d-flex align-center ga-2" title="Glow around bright light (Sun, glints)">
+                <span class="text-body-2 slider-label">Bloom</span>
+                <v-slider
+                  :model-value="graphics.bloomStrength"
+                  :min="BLOOM_RANGE.min"
+                  :max="BLOOM_RANGE.max"
+                  :step="BLOOM_RANGE.step"
+                  :disabled="mode !== 'globe'"
+                  hide-details
+                  aria-label="Bloom strength"
+                  @update:model-value="setBloom"
+                />
+                <v-btn
+                  size="small"
+                  variant="text"
+                  class="ev"
+                  :disabled="mode !== 'globe'"
+                  :text="formatBloom(graphics.bloomStrength)"
+                  title="Reset bloom"
+                  @click="resetBloom"
+                />
+              </div>
               <v-switch
-                :model-value="graphics.bloom"
+                :model-value="graphics.atmosphere"
                 :disabled="mode !== 'globe'"
-                label="Bloom (glow around bright light)"
-                @update:model-value="setBloom"
+                label="Atmosphere"
+                @update:model-value="setAtmosphere"
               />
               <v-select
                 :model-value="graphics.toneMap"
@@ -417,6 +450,10 @@ const DEBUG_LEGEND = [
   top: 0;
   left: 50%;
   transform: translateX(-50%);
+}
+.slider-label {
+  width: 64px;
+  flex: none;
 }
 .ev {
   min-width: 84px;

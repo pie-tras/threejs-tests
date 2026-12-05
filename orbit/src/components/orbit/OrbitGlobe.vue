@@ -4,6 +4,7 @@ import type { EphemerisCache } from '../../three/orbit/ephemeris'
 import {
   GlobeView,
   type CameraMode,
+  type GraphicsSettings,
   type CameraUp,
   type EphemerisStatus,
   type SatelliteSpec,
@@ -12,7 +13,6 @@ import { LABEL_IDS, type GroundStation } from '../../three/orbit/labels'
 import type { SimClock } from '../../three/orbit/sim-clock'
 import { useSceneView } from '../../three/vue/useSceneView'
 import { occludedAttr, type LabelOptions } from './label-options'
-import type { HdrSettings } from '../../three/core/hdr-pipeline'
 import { moonIcon, moonOctant } from './moon-icons'
 import TargetReadout from './TargetReadout.vue'
 
@@ -34,7 +34,7 @@ const props = defineProps<{
   cameraKey: string | null
   labelOptions: LabelOptions
   /** Exposure / bloom / tone curve. */
-  graphics: HdrSettings
+  graphics: GraphicsSettings
   cameraUp: CameraUp
   debug: boolean
   stats: boolean
@@ -76,7 +76,7 @@ const view = useSceneView(
       onMoonPhase,
       timeSource: props.clock,
       cameraUp: props.cameraUp,
-      hdr: props.graphics,
+      graphics: props.graphics,
       debug: props.debug,
       stats: props.stats,
     }),
@@ -114,7 +114,7 @@ watch(
 )
 watch(
   () => props.graphics,
-  (g) => view.value?.setHdrSettings(g),
+  (g) => view.value?.setGraphics(g),
 )
 watch(
   () => props.cameraUp,

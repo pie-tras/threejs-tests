@@ -1,4 +1,7 @@
-import { DEFAULT_HDR_SETTINGS, type HdrSettings, type ToneMap } from '../../three/core/hdr-pipeline'
+import { DEFAULT_HDR_SETTINGS, type ToneMap } from '../../three/core/hdr-pipeline'
+import type { GraphicsSettings } from '../../three/orbit/globe-view'
+
+export const DEFAULT_GRAPHICS: GraphicsSettings = { ...DEFAULT_HDR_SETTINGS, atmosphere: true }
 
 /** localStorage key (namespaced to this tool; COSMOS tools share an origin). */
 const STORAGE_KEY = 'orbit-tool.orbit-view.graphics.v1'
@@ -10,33 +13,47 @@ export const TONE_MAPS: readonly { title: string; value: ToneMap }[] = [
 ]
 
 export const EXPOSURE_RANGE = { min: -4, max: 4, step: 0.25 } as const
+export const BLOOM_RANGE = { min: 0, max: 1.5, step: 0.05 } as const
+
+function clamp(v: number, range: { min: number; max: number }): number {
+  return Math.min(Math.max(v, range.min), range.max)
+}
 
 function isToneMap(v: unknown): v is ToneMap {
   return TONE_MAPS.some((t) => t.value === v)
 }
 
 /** Saved graphics settings over the defaults; defaults if missing / unreadable. */
-export function loadGraphicsOptions(): HdrSettings {
+export function loadGraphicsOptions(): GraphicsSettings {
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
-    if (raw === null) return { ...DEFAULT_HDR_SETTINGS }
+    if (raw === null) return { ...DEFAULT_GRAPHICS }
     const saved: unknown = JSON.parse(raw)
-    if (typeof saved !== 'object' || saved === null) return { ...DEFAULT_HDR_SETTINGS }
-    const { exposureEv, bloom, toneMap } = saved as Record<string, unknown>
+    if (typeof saved !== 'object' || saved === null) return { ...DEFAULT_GRAPHICS }
+    const { exposureEv, bloomStrength, bloom, toneMap, atmosphere } = saved as Record<
+      string,
+      unknown
+    >
+    const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
     return {
-      exposureEv:
-        typeof exposureEv === 'number' && Number.isFinite(exposureEv)
-          ? Math.min(Math.max(exposureEv, EXPOSURE_RANGE.min), EXPOSURE_RANGE.max)
-          : DEFAULT_HDR_SETTINGS.exposureEv,
-      bloom: typeof bloom === 'boolean' ? bloom : DEFAULT_HDR_SETTINGS.bloom,
+      exposureEv: finite(exposureEv)
+        ? clamp(exposureEv, EXPOSURE_RANGE)
+        : DEFAULT_HDR_SETTINGS.exposureEv,
+      // `bloom: false` from the earlier on/off switch means strength 0.
+      bloomStrength: finite(bloomStrength)
+        ? clamp(bloomStrength, BLOOM_RANGE)
+        : bloom === false
+          ? 0
+          : DEFAULT_HDR_SETTINGS.bloomStrength,
       toneMap: isToneMap(toneMap) ? toneMap : DEFAULT_HDR_SETTINGS.toneMap,
+      atmosphere: typeof atmosphere === 'boolean' ? atmosphere : DEFAULT_GRAPHICS.atmosphere,
     }
   } catch {
-    return { ...DEFAULT_HDR_SETTINGS } // storage blocked or bad JSON
+    return { ...DEFAULT_GRAPHICS } // storage blocked or bad JSON
   }
 }
 
-export function saveGraphicsOptions(options: HdrSettings): void {
+export function saveGraphicsOptions(options: GraphicsSettings): void {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(options))
   } catch {
