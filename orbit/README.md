@@ -84,11 +84,13 @@ reset), bloom strength (0 = off), the atmosphere and the tone curve. They're sav
   `earth-normal.ktx2`, with relief exaggerated 3× (`EarthLook.relief`); their
   east / north frame is rebuilt from the sphere.
 - **Ocean** (from `earth-water.ktx2`): adds Sun glint with a GGX microfacet model.
-  Roughness is 0.5, matching measured (Cox–Munk) wave slopes in about 7 m/s of
-  wind: a broad, soft glint rather than a mirror spot. Fresnel uses water's F0 of
+  Roughness is 0.42, close to measured (Cox–Munk) wave slopes in moderate wind: a
+  broad, soft glint rather than a mirror spot. Fresnel uses water's F0 of
   0.02, so it brightens toward the limb at sunrise / sunset.
-- **No NaN / Inf in the HDR buffer:** output is clamped. One bad pixel would
-  otherwise smear into a flickering block through the bloom blur.
+- **No NaN / Inf in the HDR buffer.** Dot products are clamped before `pow`, NaN /
+  Inf pixels are zeroed, and the output is then clamped, in that order: `min(NaN, x)`
+  may return `x`. One bad pixel otherwise smears through the bloom blur into a
+  flickering black block, or a Sun-like spot.
 - **Night:** city lights fade in through civil twilight.
 
 **Atmosphere** (`atmosphere.ts`): single scattering, ray-marched per pixel.

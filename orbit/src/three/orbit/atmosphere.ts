@@ -199,7 +199,7 @@ export function renderTransmittanceLut(renderer: WebGLRenderer, target: WebGLRen
         vec3 depth = vec3(0.0);
         for (int i = 0; i < N; i++) {
           float t = (float(i) + 0.5) * dt;
-          float ri = sqrt(r * r + t * t + 2.0 * r * mu * t);
+          float ri = sqrt(max(r * r + t * t + 2.0 * r * mu * t, 0.0)); // rounds < 0 on horizon rays
           depth += atmDensity(max(ri - R_PLANET, 0.0));
         }
         gl_FragColor = vec4(exp(-atmExtinction(depth * dt)), 1.0);
@@ -260,7 +260,8 @@ export class AtmosphereShell {
             if (tp.y > tp.x && tp.x > 0.0) t1 = min(t1, tp.x);
             vec3 inscatter, transmittance;
             atmIntegrate(ro, rd, t0, t1, uSunDir, inscatter, transmittance);
-            gl_FragColor = vec4(min(inscatter, vec3(1e4)), 1.0);
+            if (any(isnan(inscatter)) || any(isinf(inscatter))) inscatter = vec3(0.0);
+            gl_FragColor = vec4(clamp(inscatter, 0.0, 1e4), 1.0);
           }
         `,
         side: BackSide,

@@ -37,15 +37,15 @@ export interface EarthLook {
   /** Terrain relief: multiplies the normal map's slopes (1 = as baked). */
   relief: number
   /**
-   * Ocean microfacet roughness (GGX). 0.5 matches Cox-Munk wave slopes in a
-   * ~7 m/s wind; lower = tighter, brighter glint (calm sea).
+   * Ocean microfacet roughness (GGX). ~0.5 matches Cox-Munk wave slopes in a
+   * ~7 m/s wind; lower = tighter, brighter glint (calmer sea).
    */
   oceanRoughness: number
   /** Atmosphere scattering on the surface (haze, reddened sunlight). */
   atmosphere: boolean
 }
 
-export const DEFAULT_EARTH_LOOK: EarthLook = { relief: 3, oceanRoughness: 0.5, atmosphere: true }
+export const DEFAULT_EARTH_LOOK: EarthLook = { relief: 3, oceanRoughness: 0.42, atmosphere: true }
 
 type MapName = 'uDay' | 'uNight' | 'uWater' | 'uNormal'
 type MapFlag = 'uHasDay' | 'uHasNight' | 'uHasWater' | 'uHasNormal'
@@ -121,10 +121,13 @@ const FRAGMENT = /* glsl */ `
     vec3 hv = v + l;
     if (dot(hv, hv) < 1e-6) return 0.0;
     vec3 h = normalize(hv);
-    float nl = max(dot(n, l), 0.0);
-    float nv = max(dot(n, v), 1e-4);
-    float nh = max(dot(n, h), 0.0);
-    float vh = max(dot(v, h), 0.0);
+    // Clamp to [0, 1]: rounding can push a dot product of unit vectors past 1, and
+    // pow(1 - vh, 5) of the resulting negative base is NaN on GPUs (v ~ l: the Sun
+    // behind the camera).
+    float nl = clamp(dot(n, l), 0.0, 1.0);
+    float nv = clamp(dot(n, v), 1e-4, 1.0);
+    float nh = clamp(dot(n, h), 0.0, 1.0);
+    float vh = clamp(dot(v, h), 0.0, 1.0);
     float a = roughness * roughness;
     float a2 = a * a;
     float d = nh * nh * (a2 - 1.0) + 1.0;
@@ -184,9 +187,10 @@ const FRAGMENT = /* glsl */ `
       }
     }
     // Keep the HDR buffer finite: one NaN / Inf pixel smears into a flickering
-    // block through the bloom blur.
-    color = min(color, vec3(1e4));
-    if (any(isnan(color))) color = vec3(0.0);
+    // block through the bloom blur. Test for NaN first: min(NaN, x) may return x
+    // (IEEE minNum), which turned a NaN into a bright, blooming spot.
+    if (any(isnan(color)) || any(isinf(color))) color = vec3(0.0);
+    color = clamp(color, 0.0, 1e4);
     gl_FragColor = vec4(color, 1.0);
     #include <colorspace_fragment>
   }
