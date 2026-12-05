@@ -27,8 +27,14 @@
     // Specified here to keep it out of the root directory.
     "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.app.tsbuildinfo"
   },
-  // Type-check templates too: unknown components, props and events are errors.
+  // Template checking. Unknown components / directives are errors and every declared
+  // prop, event and v-model is type-checked. Undeclared attributes are allowed: UI
+  // libraries (Vuetify) pass native attributes and listeners (`title`, `aria-label`,
+  // `@click`) through to their root element without declaring them, so
+  // `strictTemplates`' checkUnknownProps / checkUnknownEvents would reject idiomatic use.
   "vueCompilerOptions": {
-    "strictTemplates": true
+    "checkUnknownComponents": true,
+    "checkUnknownDirectives": true,
+    "strictVModel": true
   }
 }

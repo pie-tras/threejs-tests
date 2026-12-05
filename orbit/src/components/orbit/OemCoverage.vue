@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { OemSummary } from '../three/orbit/oem-client'
-import type { SimClock } from '../three/orbit/sim-clock'
-import { formatDuration } from './time-format'
+import type { OemSummary } from '../../three/orbit/oem-client'
+import type { SimClock } from '../../three/orbit/sim-clock'
+import { formatDuration } from '../../util/time-format'
 import { useSimTime } from './useSimTime'
 
 const props = defineProps<{ clock: SimClock; summary: OemSummary }>()
@@ -30,9 +30,9 @@ const text = computed(() => {
 
 <style scoped>
 .covered {
-  color: #69f0ae;
+  color: rgb(var(--v-theme-success));
 }
 .estimated {
-  color: #ffcc80;
+  color: rgb(var(--v-theme-warning));
 }
 </style>

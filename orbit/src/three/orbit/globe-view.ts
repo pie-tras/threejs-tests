@@ -1,9 +1,9 @@
 import { AmbientLight, PerspectiveCamera, Vector3 } from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
-import { createEphemerisState, type EphemerisCache } from './ephemeris'
-import type { OemClient, OemSummary } from './oem-client'
+import type { EphemerisCache, EphemerisState } from './ephemeris'
+import { EphemerisFollower, type EphemerisStatus, type TimeSource } from './ephemeris-follower'
 import { propagateKepler } from './orbit-math'
-import { SatelliteTrack } from './satellite-track'
+import type { SatelliteTrack } from './satellite-track'
 import { DebugOverlay, EARTH_ARC_HALF_SPAN_MS } from './debug-overlay'
 import { Earth } from './earth'
 import { Moon } from './moon'
@@ -53,7 +53,7 @@ const CONTROL_SETTINGS = {
 
 // Optional fields accept an explicit `undefined` (exactOptionalPropertyTypes) so
 // hosts can forward their own optional props without spreading conditionally.
-export interface OrbitViewOptions extends SceneViewOptions {
+export interface GlobeViewOptions extends SceneViewOptions {
   /** Base URL for texture assets, e.g. `${import.meta.env.BASE_URL}textures/`. */
   textureBaseUrl: string
   /** Ephemeris data; may be shared between renderers. Without it Earth stays unrotated. */
@@ -62,8 +62,6 @@ export interface OrbitViewOptions extends SceneViewOptions {
   onEphemerisStatus?: ((status: EphemerisStatus) => void) | undefined
   /** Show the frame-debug overlay (axes, equator/ecliptic, Sun line). */
   debug?: boolean | undefined
-  /** OEM API client; required for `setSatellites`. */
-  oemClient?: OemClient | undefined
   /**
    * Clock polled every animation frame for sub-second, smooth motion (e.g. the app's
    * SimClock). Without one, time only changes via `setTime`.
@@ -81,14 +79,14 @@ export interface OrbitViewOptions extends SceneViewOptions {
  */
 export type CameraUp = 'ecliptic' | 'equatorial'
 
-/** Anything that can report the current simulation time (UTC Unix ms). */
-export interface TimeSource {
-  now(): number
-}
+export type { EphemerisStatus, TimeSource }
 
-/** A spacecraft to draw from an uploaded OEM. */
+/**
+ * A spacecraft to draw. The track (OEM states, loaded on demand) may be shared by
+ * several views so each chunk is fetched once.
+ */
 export interface SatelliteSpec {
-  summary: OemSummary
+  track: SatelliteTrack
   color: number | string
 }
 
@@ -110,14 +108,8 @@ interface SatelliteEntry {
 /** Path and osculating orbit are rebuilt at most this often (sim time); the marker every frame. */
 const SAT_GEOMETRY_REFRESH_MS = 1000
 
-export type EphemerisStatus =
-  | { state: 'idle' }
-  | { state: 'loading' }
-  | { state: 'ready'; earthFrame: string; moonFrame: string }
-  | { state: 'error'; message: string }
-
 /**
- * Orbit scene: Earth, Moon, Sun and OEM spacecraft over time. Give it a sized
+ * 3D globe scene: Earth, Moon, Sun and OEM spacecraft over time. Give it a sized
  * container element; call `dispose()` when done (see SceneView).
  *
  * World frame: EME2000, Earth-centred, km, Z-up (see ephemeris.ts). OEM states in
@@ -133,7 +125,7 @@ export type EphemerisStatus =
  *
  * Time comes from `setTime(utcMs)` or a polled `timeSource`; the view owns no clock.
  */
-export class OrbitView extends SceneView<PerspectiveCamera> {
+export class GlobeView extends SceneView<PerspectiveCamera> {
   /** Rebuilt when the camera's up axis changes (OrbitControls caches `camera.up`). */
   controls: OrbitControls
   private unbindControls: () => void
@@ -141,22 +133,17 @@ export class OrbitView extends SceneView<PerspectiveCamera> {
   readonly sun: Sun
   readonly moon: Moon
   private readonly satellites = new Map<string, SatelliteEntry>()
-  private readonly oemClient: OemClient | undefined
   private timeSource: TimeSource | null = null
-  /** Last whole second the ephemeris prefetch check ran for. */
-  private prefetchSecond = NaN
   readonly debugOverlay: DebugOverlay
 
   private readonly ephemeris: EphemerisCache | undefined
-  private readonly onEphemerisStatus: ((status: EphemerisStatus) => void) | undefined
-  private readonly ephemerisState = createEphemerisState()
-  private status: EphemerisStatus = { state: 'idle' }
+  private readonly follower: EphemerisFollower | null
   private timeMs = NaN
   private cameraUp: CameraUp
   private trajectoryPending = false
   private trajectoryFailedAt = -Infinity
 
-  constructor(container: HTMLElement, options: OrbitViewOptions) {
+  constructor(container: HTMLElement, options: GlobeViewOptions) {
     super(container, new PerspectiveCamera(45, 1, CAMERA_NEAR_KM, CAMERA_FAR_KM), options)
     const { renderer } = this.viewport
 
@@ -174,7 +161,7 @@ export class OrbitView extends SceneView<PerspectiveCamera> {
     this.scene.add(this.earth.object)
     this.earth.ready.then(
       () => this.viewport.requestRender(),
-      (err: unknown) => console.error('[OrbitView] failed to load Earth texture', err),
+      (err: unknown) => console.error('[GlobeView] failed to load Earth texture', err),
     )
 
     this.sun = new Sun({ renderDistanceKm: SUN_RENDER_DISTANCE_KM })
@@ -190,13 +177,18 @@ export class OrbitView extends SceneView<PerspectiveCamera> {
     this.debugOverlay.setVisible(options.debug ?? false)
 
     this.ephemeris = options.ephemeris
-    this.onEphemerisStatus = options.onEphemerisStatus
-
-    this.oemClient = options.oemClient
+    this.follower = options.ephemeris
+      ? new EphemerisFollower(
+          options.ephemeris,
+          (s) => this.applyEphemeris(s),
+          options.onEphemerisStatus,
+        )
+      : null
 
     // Components own GPU resources outside the scene graph's reach (shared
     // textures, debug body group parented to Earth), so dispose them explicitly.
     this.onDispose(() => {
+      this.follower?.dispose()
       this.earth.dispose()
       this.sun.dispose()
       this.moon.dispose()
@@ -225,40 +217,7 @@ export class OrbitView extends SceneView<PerspectiveCamera> {
   setTime(timeMs: number): void {
     this.timeMs = timeMs
     this.updateSatellites()
-    const eph = this.ephemeris
-    if (!eph || this.disposed) return
-
-    if (eph.evaluate(timeMs, this.ephemerisState)) {
-      this.applyEphemeris()
-      // Already loaded; this only triggers next-chunk prefetch, so once per second
-      // is plenty even when called every frame.
-      const second = Math.floor(timeMs / 1000)
-      if (second !== this.prefetchSecond) {
-        this.prefetchSecond = second
-        eph.load(timeMs).catch(() => {
-          // Prefetch only; a real failure surfaces when the chunk is needed.
-        })
-      }
-      return
-    }
-
-    if (this.status.state !== 'error' && this.status.state !== 'loading') {
-      this.setStatus({ state: 'loading' })
-    }
-    eph.load(timeMs).then(
-      () => {
-        if (this.disposed) return
-        if (eph.evaluate(this.timeMs, this.ephemerisState)) this.applyEphemeris()
-        else if (this.timeMs !== timeMs) this.setTime(this.timeMs) // moved on meanwhile
-      },
-      (err: unknown) => {
-        if (this.disposed || this.timeMs !== timeMs) return
-        this.setStatus({
-          state: 'error',
-          message: err instanceof Error ? err.message : String(err),
-        })
-      },
-    )
+    if (!this.disposed) this.follower?.setTime(timeMs)
   }
 
   /** Poll `source` every frame for the current time (null to stop). */
@@ -268,17 +227,15 @@ export class OrbitView extends SceneView<PerspectiveCamera> {
   }
 
   /**
-   * Set the spacecraft to draw (diffed by OEM key; a changed coverage or colour
-   * rebuilds that satellite).
+   * Set the spacecraft to draw (diffed by OEM key; a new track or colour rebuilds
+   * that satellite).
    */
   setSatellites(specs: readonly SatelliteSpec[]): void {
-    const client = this.oemClient
-    if (!client) throw new Error('OrbitView: setSatellites needs the oemClient option')
-    const wanted = new Map(specs.map((s) => [s.summary.key, s]))
+    const wanted = new Map(specs.map((s) => [s.track.key, s]))
 
     for (const [key, entry] of this.satellites) {
       const spec = wanted.get(key)
-      if (!spec || !sameSpec(entry, spec)) {
+      if (spec?.track !== entry.track || entry.view.color !== String(spec.color)) {
         entry.view.dispose()
         this.satellites.delete(key)
       }
@@ -288,7 +245,7 @@ export class OrbitView extends SceneView<PerspectiveCamera> {
       const view = new Satellite(key, { color: spec.color })
       this.scene.add(view.object)
       this.satellites.set(key, {
-        track: new SatelliteTrack(spec.summary, client),
+        track: spec.track,
         view,
         pendingLoad: false,
         pathAt: NaN,
@@ -320,8 +277,7 @@ export class OrbitView extends SceneView<PerspectiveCamera> {
     this.viewport.requestRender()
   }
 
-  private applyEphemeris(): void {
-    const s = this.ephemerisState
+  private applyEphemeris(s: EphemerisState): void {
     this.earth.setOrientation(s.earthOrientation)
     this.sun.setPosition(s.sunPositionKm)
     this.debugOverlay.setSunPosition(s.sunPositionKm)
@@ -329,10 +285,6 @@ export class OrbitView extends SceneView<PerspectiveCamera> {
     this.moon.setOrientation(s.moonOrientation)
     this.updateDebugPaths()
     this.viewport.requestRender()
-    const st = this.status
-    if (st.state !== 'ready' || st.earthFrame !== s.earthFrame || st.moonFrame !== s.moonFrame) {
-      this.setStatus({ state: 'ready', earthFrame: s.earthFrame, moonFrame: s.moonFrame })
-    }
   }
 
   /** Place every satellite at the current time, loading states as needed. */
@@ -399,7 +351,7 @@ export class OrbitView extends SceneView<PerspectiveCamera> {
         },
         (err: unknown) => {
           entry.pendingLoad = false
-          console.warn(`[OrbitView] failed to load states for OEM ${track.key}`, err)
+          console.warn(`[GlobeView] failed to load states for OEM ${track.key}`, err)
         },
       )
   }
@@ -407,8 +359,8 @@ export class OrbitView extends SceneView<PerspectiveCamera> {
   /** Keep the Moon orbit / Earth arc current. Only fetches while debug is shown. */
   private updateDebugPaths(): void {
     const overlay = this.debugOverlay
-    const s = this.ephemerisState
-    if (!overlay.world.visible || !this.ephemeris || !Number.isFinite(s.timeMs)) return
+    if (!overlay.world.visible || !this.ephemeris || this.follower?.ready !== true) return
+    const s = this.follower.state
 
     overlay.updateEarthArc(s.timeMs, s.sunPositionKm)
 
@@ -428,12 +380,12 @@ export class OrbitView extends SceneView<PerspectiveCamera> {
         (t) => {
           if (this.disposed) return
           overlay.setTrajectories(t)
-          overlay.updateEarthArc(this.ephemerisState.timeMs, this.ephemerisState.sunPositionKm)
+          overlay.updateEarthArc(s.timeMs, s.sunPositionKm)
           this.viewport.requestRender()
         },
         (err: unknown) => {
           this.trajectoryFailedAt = performance.now()
-          console.warn('[OrbitView] failed to load debug trajectories', err)
+          console.warn('[GlobeView] failed to load debug trajectories', err)
         },
       )
       .finally(() => {
@@ -446,11 +398,6 @@ export class OrbitView extends SceneView<PerspectiveCamera> {
     Object.assign(controls, CONTROL_SETTINGS)
     return controls
   }
-
-  private setStatus(status: EphemerisStatus): void {
-    this.status = status
-    this.onEphemerisStatus?.(status)
-  }
 }
 
 const _satPos = new Vector3()
@@ -460,17 +407,6 @@ const _estPos = new Vector3()
 /** Half the orbital period at `t` (capped), or a default when unknown. */
 function pathHalfSpanMs(track: SatelliteTrack, t: number): number {
   return Math.min((track.periodMs(t) ?? 2 * DEFAULT_PATH_HALF_SPAN_MS) / 2, MAX_PATH_HALF_SPAN_MS)
-}
-
-function sameSpec(entry: SatelliteEntry, spec: SatelliteSpec): boolean {
-  const a = entry.track.summary
-  const b = spec.summary
-  return (
-    a.startMs === b.startMs &&
-    a.endMs === b.endMs &&
-    a.stateCount === b.stateCount &&
-    entry.view.color === String(spec.color)
-  )
 }
 
 function upVector(up: CameraUp): Readonly<Vector3> {

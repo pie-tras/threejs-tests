@@ -1,5 +1,5 @@
 import { onBeforeUnmount, ref, type Ref } from 'vue'
-import type { SimClock } from '../three/orbit/sim-clock'
+import type { SimClock } from '../../three/orbit/sim-clock'
 
 /**
  * Reactive whole-second time from a SimClock, scoped to the calling component.
