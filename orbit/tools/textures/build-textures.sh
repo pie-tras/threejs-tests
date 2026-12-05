@@ -15,8 +15,9 @@ EARTH_CLOUDS="$SRC/earth-clouds.png"      # Blue Marble 2002 clouds
 EARTH_WATER="$SRC/earth-water.png"        # water mask, white = water
 EARTH_ELEV="$SRC/earth-elev.tif"          # elevation (16-bit / float preferred)
 EARTH_ELEV_ARGS=(--units-km 0.001)        # metres -> km; for a 0..1 normalised image use: --range-km 0 8.848
-MOON_COLOR="$SRC/lroc_color_2k.tif"       # CGI Moon Kit colour
-MOON_HEIGHT="$SRC/ldem_16.tif"            # CGI Moon Kit displacement (float km)
+MOON_COLOR="$SRC/lroc_color.tif"          # CGI Moon Kit colour, largest available (>= 8192 wide)
+MOON_HEIGHT="$SRC/ldem_64.tif"            # CGI Moon Kit displacement, float km; 64 px/deg (23040 wide) for the 8k tier
+MOON_HI_COLOR_SIZE="${MOON_HI_COLOR_SIZE:-8192x4096}"  # 4096x2048 saves ~30 MB GPU with little visible loss
 STARS="$SRC/starmap_8k.exr"               # SVS 4851, celestial coordinates
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -38,8 +39,12 @@ for g in "${groups[@]}"; do
         --body earth "${EARTH_ELEV_ARGS[@]}" --flatten-mask "$EARTH_WATER"
       ;;
     moon)
+      # Two tiers: 2k always loaded; 8k ("-hi") loaded on demand when the camera
+      # focuses the Moon (the normal map carries most of the visible detail).
       "${TOOL[@]}" color "$MOON_COLOR" "$OUT/moon-color.ktx2" --size 2048x1024
       "${TOOL[@]}" normal "$MOON_HEIGHT" "$OUT/moon-normal.ktx2" --size 2048x1024 --body moon
+      "${TOOL[@]}" color "$MOON_COLOR" "$OUT/moon-color-hi.ktx2" --size "$MOON_HI_COLOR_SIZE"
+      "${TOOL[@]}" normal "$MOON_HEIGHT" "$OUT/moon-normal-hi.ktx2" --size 8192x4096 --body moon
       ;;
     stars)
       "${TOOL[@]}" starcube "$STARS" "$OUT/stars.ktx2" --face 2048 --preview "$HERE/stars-preview.png"
