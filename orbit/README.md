@@ -69,8 +69,7 @@ element `data-occluded` while blocked instead of hiding it.
 The **target** spacecraft is picked in the top bar (or by clicking an OEM in the
 list). Its live state is broadcast-style telemetry centred at the top of the scene
 (speed km/h, altitude above WGS84, OEM data vs two-body estimate). Every
-spacecraft label carries a small readout: altitude, speed and geodetic
-latitude / longitude. The panel's orbit card lists the osculating elements
+spacecraft label carries its geodetic latitude / longitude. The panel's orbit card lists the osculating elements
 (periapsis / apoapsis altitude, eccentricity, inclination, RAAN, argument of
 periapsis, true anomaly, semi-major axis, period).
 
