@@ -19,14 +19,14 @@ export interface ViewportSize {
 
 export interface ViewportOptions {
   /** Cap on device pixels per CSS pixel; keeps 3x/4x displays affordable. Default 2. */
-  maxPixelRatio?: number
-  antialias?: boolean
+  maxPixelRatio?: number | undefined
+  antialias?: boolean | undefined
   /** Transparent canvas so the host page shows through. Default false. */
-  alpha?: boolean
+  alpha?: boolean | undefined
 }
 
 /** Return true to request a render this frame. `dt` is seconds since last frame. */
-export type FrameCallback = (dt: number) => boolean | void
+export type FrameCallback = (dt: number) => boolean
 export type ResizeCallback = (size: Readonly<ViewportSize>) => void
 /** Called around every actual draw (not every animation frame — rendering is on demand). */
 export type RenderCallback = () => void
@@ -74,7 +74,7 @@ export class Viewport {
   private readonly afterRenderCallbacks = new Set<RenderCallback>()
   private readonly resizeObserver: ResizeObserver
   private readonly intersectionObserver: IntersectionObserver
-  private usesDevicePixelBox = true
+  private readonly usesDevicePixelBox: boolean = true
   private dprQuery: MediaQueryList | null = null
 
   private scene: Scene | null = null
@@ -194,19 +194,20 @@ export class Viewport {
 
   // --- sizing -------------------------------------------------------------
 
-  private handleResize = (entries: ResizeObserverEntry[]): void => {
+  private readonly handleResize = (entries: ResizeObserverEntry[]): void => {
     const entry = entries[entries.length - 1]
     if (!entry || this.disposed) return
 
-    const cssBox = entry.contentBoxSize?.[0]
+    const cssBox = entry.contentBoxSize[0]
     const width = cssBox ? cssBox.inlineSize : entry.contentRect.width
     const height = cssBox ? cssBox.blockSize : entry.contentRect.height
 
-    const deviceBox = this.usesDevicePixelBox ? entry.devicePixelContentBoxSize?.[0] : undefined
+    // Only read the device box when observing it succeeded (Safari has none).
+    const deviceBox = this.usesDevicePixelBox ? entry.devicePixelContentBoxSize[0] : undefined
     // The device box is exact (accounts for pixel snapping), but some environments
     // (e.g. headless DPR emulation) report CSS pixels there; only trust it when it
     // agrees with css * devicePixelRatio.
-    const dpr = window.devicePixelRatio || 1
+    const dpr = devicePixelRatio()
     if (
       deviceBox &&
       Math.abs(deviceBox.inlineSize - width * dpr) <= 2 &&
@@ -219,11 +220,16 @@ export class Viewport {
   }
 
   private applyCssSize(width: number, height: number): void {
-    const dpr = window.devicePixelRatio || 1
+    const dpr = devicePixelRatio()
     this.applySize(width, height, Math.round(width * dpr), Math.round(height * dpr))
   }
 
-  private applySize(width: number, height: number, pixelWidth: number, pixelHeight: number): void {
+  private applySize(
+    width: number,
+    height: number,
+    deviceWidth: number,
+    deviceHeight: number,
+  ): void {
     if (width <= 0 || height <= 0) {
       // Hidden (display:none / detached by <KeepAlive> / collapsed). Keep the buffer
       // and camera as they are; renderNow() skips while the size is zero.
@@ -232,14 +238,10 @@ export class Viewport {
       return
     }
     // Enforce the pixel-ratio cap on the exact device size.
-    const ratio = width > 0 ? pixelWidth / width : 1
-    if (ratio > this.maxPixelRatio) {
-      const scale = this.maxPixelRatio / ratio
-      pixelWidth = Math.round(pixelWidth * scale)
-      pixelHeight = Math.round(pixelHeight * scale)
-    }
-    pixelWidth = Math.max(1, pixelWidth)
-    pixelHeight = Math.max(1, pixelHeight)
+    const ratio = deviceWidth / width
+    const scale = ratio > this.maxPixelRatio ? this.maxPixelRatio / ratio : 1
+    const pixelWidth = Math.max(1, Math.round(deviceWidth * scale))
+    const pixelHeight = Math.max(1, Math.round(deviceHeight * scale))
 
     const s = this.size
     const bufferChanged = s.pixelWidth !== pixelWidth || s.pixelHeight !== pixelHeight
@@ -282,7 +284,7 @@ export class Viewport {
     this.dprQuery.addEventListener('change', this.onPixelRatioChange)
   }
 
-  private onPixelRatioChange = (): void => {
+  private readonly onPixelRatioChange = (): void => {
     if (this.disposed) return
     this.watchPixelRatio()
     this.applyCssSize(this.size.width, this.size.height)
@@ -303,8 +305,8 @@ export class Viewport {
     this.renderer.setAnimationLoop(null)
   }
 
-  private frame = (time: number): void => {
-    const dt = this.lastTime ? Math.min((time - this.lastTime) / 1000, 0.1) : 0
+  private readonly frame = (time: number): void => {
+    const dt = this.lastTime > 0 ? Math.min((time - this.lastTime) / 1000, 0.1) : 0
     this.lastTime = time
 
     let needsRender = this.dirty
@@ -322,19 +324,25 @@ export class Viewport {
     this.afterRenderCallbacks.forEach((cb) => cb())
   }
 
-  private onIntersect = (entries: IntersectionObserverEntry[]): void => {
+  private readonly onIntersect = (entries: IntersectionObserverEntry[]): void => {
     const entry = entries[entries.length - 1]
     if (!entry) return
     if (entry.isIntersecting) this.start()
     else this.stop()
   }
 
-  private onContextLost = (event: Event): void => {
+  private readonly onContextLost = (event: Event): void => {
     event.preventDefault() // allow the browser to restore the context
     this.stop()
   }
 
-  private onContextRestored = (): void => {
+  private readonly onContextRestored = (): void => {
     this.start()
   }
+}
+
+/** window.devicePixelRatio, guarding against 0 / NaN from odd environments. */
+function devicePixelRatio(): number {
+  const dpr = window.devicePixelRatio
+  return Number.isFinite(dpr) && dpr > 0 ? dpr : 1
 }

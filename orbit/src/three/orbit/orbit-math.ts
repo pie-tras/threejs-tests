@@ -112,7 +112,7 @@ export function propagateKepler(
   const M = ((((M0 + n * dtS + Math.PI) % TWO_PI) + TWO_PI) % TWO_PI) - Math.PI
 
   // Newton on E − e·sin E = M (M in [−π, π)); converges in a few steps for e < 1.
-  let E = e < 0.8 ? M : Math.PI * Math.sign(M || 1)
+  let E = e < 0.8 ? M : M >= 0 ? Math.PI : -Math.PI
   for (let i = 0; i < 30; i++) {
     const f = E - e * Math.sin(E) - M
     const dE = f / (1 - e * Math.cos(E))

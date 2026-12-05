@@ -140,19 +140,20 @@ export class SatelliteTrack {
     const [a, b] = span
     const pts: number[] = []
     let lastT = -Infinity
-    const push = (tMs: number, x: number, y: number, z: number) => {
+    const push = (tMs: number, x: number, y: number, z: number): void => {
       if (tMs <= lastT) return // chunks share boundary samples
       pts.push(x, y, z)
       lastT = tMs
     }
-    const pushEval = (tMs: number) => {
+    const pushEval = (tMs: number): void => {
       if (this.evaluate(tMs, _p)) push(tMs, _p.x, _p.y, _p.z)
     }
 
     pushEval(a)
     let throughDone = throughMs < a || throughMs > b
     for (let key = this.keyFor(a); key <= b; key += this.chunkMs) {
-      const c = this.chunks.get(key)!
+      const c = this.chunks.get(key)
+      if (!c) return null // isLoaded() checked above; unreachable unless evicted
       for (let i = 0; i < c.times.length; i++) {
         const tMs = c.times[i]!
         if (tMs <= a || tMs >= b) continue
@@ -212,7 +213,7 @@ const _p = new Vector3()
 const _v = new Vector3()
 
 function setVec(out: Vector3, arr: Float64Array, i: number): void {
-  out.set(arr[i * 3]!, arr[i * 3 + 1]!, arr[i * 3 + 2]!)
+  out.set(arr[i * 3]!, arr[i * 3 + 1]!, arr[i * 3 + 2])
 }
 
 /** Cubic Hermite between samples i and j using position + velocity. */

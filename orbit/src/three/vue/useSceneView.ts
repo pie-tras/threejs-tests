@@ -30,7 +30,8 @@ export function useSceneView<V extends SceneView>(
   onMounted(() => {
     const el = container.value
     if (!el) throw new Error('useSceneView: container element is not mounted')
-    const v = markRaw(create(el))
+    const v = create(el)
+    markRaw(v) // flags the instance in place; keep the original (typed) reference
     view.value = v
     onReady?.(v)
   })

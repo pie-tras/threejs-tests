@@ -12,6 +12,7 @@ import {
   ShaderMaterial,
   UnsignedByteType,
   Vector3,
+  type IUniform,
   type Texture,
 } from 'three'
 import { MapControls } from 'three/addons/controls/MapControls.js'
@@ -30,13 +31,24 @@ export interface PixelInfo {
 
 export interface ImageViewOptions extends SceneViewOptions {
   /** Pixel under the pointer (null when off the image). */
-  onHover?: (pixel: PixelInfo | null) => void
+  onHover?: ((pixel: PixelInfo | null) => void) | undefined
 }
 
 /** Most zoomed in: one image pixel spans this many CSS pixels. */
 const MAX_ZOOM = 64
 /** Fit leaves this fraction of the viewport as margin. */
 const FIT_MARGIN = 0.98
+
+/** Shader uniforms, typed (rather than `material.uniforms['name']` lookups). */
+interface StretchUniforms {
+  [name: string]: IUniform
+  uImage: IUniform<Texture | null>
+  uLut: IUniform<Texture>
+  uRawScale: IUniform<number>
+  uBlack: IUniform<number>
+  uInvRange: IUniform<number>
+  uMono: IUniform<boolean>
+}
 
 const VERTEX = /* glsl */ `
   varying vec2 vUv;
@@ -89,6 +101,7 @@ const FRAGMENT = /* glsl */ `
 export class ImageView extends SceneView<OrthographicCamera> {
   readonly controls: MapControls
   private readonly material: ShaderMaterial
+  private readonly uniforms: StretchUniforms
   private readonly quad: Mesh<PlaneGeometry, ShaderMaterial>
   private readonly lutData = new Float32Array(LUT_SIZE)
   private readonly lutTexture: DataTexture
@@ -97,29 +110,28 @@ export class ImageView extends SceneView<OrthographicCamera> {
   private _stats: ImageStats | null = null
   private stretch: StretchParams | null = null
   private autoFit = true
-  private readonly onHover: ((p: PixelInfo | null) => void) | undefined
 
   constructor(container: HTMLElement, options: ImageViewOptions = {}) {
     super(container, new OrthographicCamera(-1, 1, 1, -1, 0.1, 1000), {
       background: 0x101010,
       ...options,
     })
-    this.onHover = options.onHover
     this.camera.position.set(0, 0, 100)
 
     this.lutTexture = new DataTexture(this.lutData, LUT_SIZE, 1, RedFormat, FloatType)
     this.lutTexture.needsUpdate = true
+    this.uniforms = {
+      uImage: { value: null },
+      uLut: { value: this.lutTexture },
+      uRawScale: { value: 1 },
+      uBlack: { value: 0 },
+      uInvRange: { value: 1 },
+      uMono: { value: true },
+    }
     this.material = new ShaderMaterial({
       vertexShader: VERTEX,
       fragmentShader: FRAGMENT,
-      uniforms: {
-        uImage: { value: null },
-        uLut: { value: this.lutTexture },
-        uRawScale: { value: 1 },
-        uBlack: { value: 0 },
-        uInvRange: { value: 1 },
-        uMono: { value: true },
-      },
+      uniforms: this.uniforms,
       depthTest: false,
       depthWrite: false,
     })
@@ -143,15 +155,22 @@ export class ImageView extends SceneView<OrthographicCamera> {
     })
     this.bindControls(this.controls)
     // Any user pan / zoom ends auto-fit; double-click restores it.
-    const stopAutoFit = () => (this.autoFit = false)
+    const stopAutoFit = (): void => {
+      this.autoFit = false
+    }
     this.controls.addEventListener('start', stopAutoFit)
     this.onDispose(() => this.controls.removeEventListener('start', stopAutoFit))
     this.listen('dblclick', () => this.fit())
-    this.onDispose(this.viewport.onResize(() => this.autoFit && this.fit()))
+    this.onDispose(
+      this.viewport.onResize(() => {
+        if (this.autoFit) this.fit()
+      }),
+    )
 
-    if (this.onHover) {
-      this.listen('pointermove', (e) => this.onHover!(this.pickPixel(e.clientX, e.clientY)))
-      this.listen('pointerleave', () => this.onHover!(null))
+    const onHover = options.onHover
+    if (onHover) {
+      this.listen('pointermove', (e) => onHover(this.pickPixel(e.clientX, e.clientY)))
+      this.listen('pointerleave', () => onHover(null))
     }
   }
 
@@ -189,10 +208,10 @@ export class ImageView extends SceneView<OrthographicCamera> {
 
     this._stats = stats ?? computeImageStats(img)
     this.imageTexture = this.createTexture(img)
-    const u = this.material.uniforms
-    u.uImage!.value = this.imageTexture
-    u.uRawScale!.value = img.data instanceof Uint8Array ? 255 : 1
-    u.uMono!.value = img.channels === 1
+    const u = this.uniforms
+    u.uImage.value = this.imageTexture
+    u.uRawScale.value = img.data instanceof Uint8Array ? 255 : 1
+    u.uMono.value = img.channels === 1
     this.quad.scale.set(img.width, img.height, 1)
     this.quad.visible = true
     if (this.stretch) this.setStretch(this.stretch) // equalize depends on stats
@@ -203,9 +222,9 @@ export class ImageView extends SceneView<OrthographicCamera> {
   setStretch(params: StretchParams): void {
     this.stretch = { ...params }
     const range = params.white - params.black
-    const u = this.material.uniforms
-    u.uBlack!.value = params.black
-    u.uInvRange!.value = range !== 0 ? 1 / range : 0
+    const u = this.uniforms
+    u.uBlack.value = params.black
+    u.uInvRange.value = range !== 0 ? 1 / range : 0
     buildCurveLut(params, this._stats, this.lutData)
     this.lutTexture.needsUpdate = true
     this.requestRender()

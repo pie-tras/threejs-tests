@@ -69,7 +69,7 @@ export async function loadRasterImage(source: Blob | string, name?: string): Pro
   }
 
   return {
-    name: name ?? (typeof source === 'string' ? source.split('/').pop()! : 'image'),
+    name: name ?? (typeof source === 'string' ? (source.split('/').at(-1) ?? source) : 'image'),
     width,
     height,
     channels,
@@ -78,7 +78,10 @@ export async function loadRasterImage(source: Blob | string, name?: string): Pro
   }
 }
 
-function createContext2d(width: number, height: number) {
+function createContext2d(
+  width: number,
+  height: number,
+): OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D {
   if (typeof OffscreenCanvas !== 'undefined') {
     const ctx = new OffscreenCanvas(width, height).getContext('2d', { willReadFrequently: true })
     if (ctx) return ctx

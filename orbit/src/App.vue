@@ -29,14 +29,15 @@ const showMini = ref(false)
 const mounted = ref(true)
 const split = ref(50)
 
-function startDrag(e: PointerEvent) {
-  const host = (e.currentTarget as HTMLElement).parentElement
+function startDrag(e: PointerEvent): void {
+  const divider = e.currentTarget
+  const host = divider instanceof HTMLElement ? divider.parentElement : null
   if (!host) return
   const rect = host.getBoundingClientRect()
-  const move = (ev: PointerEvent) => {
+  const move = (ev: PointerEvent): void => {
     split.value = Math.min(85, Math.max(15, ((ev.clientX - rect.left) / rect.width) * 100))
   }
-  const up = () => {
+  const up = (): void => {
     window.removeEventListener('pointermove', move)
     window.removeEventListener('pointerup', up)
   }

@@ -49,8 +49,8 @@ export function computeImageStats(img: RasterImage): ImageStats {
       sumSq += v * v
       count++
     }
-    const mean = count ? sum / count : NaN
-    const std = count ? Math.sqrt(Math.max(sumSq / count - mean * mean, 0)) : NaN
+    const mean = count > 0 ? sum / count : NaN
+    const std = count > 0 ? Math.sqrt(Math.max(sumSq / count - mean * mean, 0)) : NaN
     channelStats.push({ min, max, mean, std, count, ...emptyHistogram(min, max, isInt) })
   }
 
@@ -71,10 +71,10 @@ export function computeImageStats(img: RasterImage): ImageStats {
     for (let i = 0; i < combinedHist.length; i++) combinedHist[i]! += s.histogram[i]!
   }
   const total = channelStats.reduce((n, s) => n + s.count, 0)
-  const mean = channelStats.reduce((m, s) => m + s.mean * s.count, 0) / (total || 1)
+  const denom = total > 0 ? total : 1
+  const mean = channelStats.reduce((m, s) => m + s.mean * s.count, 0) / denom
   const variance =
-    channelStats.reduce((v, s) => v + s.count * (s.std * s.std + (s.mean - mean) ** 2), 0) /
-    (total || 1)
+    channelStats.reduce((v, s) => v + s.count * (s.std * s.std + (s.mean - mean) ** 2), 0) / denom
   return {
     channels: channelStats,
     combined: {
@@ -95,7 +95,7 @@ export function computeImageStats(img: RasterImage): ImageStats {
  * (linear within a bin; exact per value for 8-bit data).
  */
 export function percentile(s: ChannelStats, p: number): number {
-  if (!s.count) return NaN
+  if (s.count === 0) return NaN
   const target = Math.min(Math.max(p, 0), 1) * s.count
   let acc = 0
   const h = s.histogram
@@ -112,7 +112,7 @@ export function percentile(s: ChannelStats, p: number): number {
 
 /** Fraction of samples ≤ value (the empirical CDF), linear within a bin. */
 export function cdf(s: ChannelStats, value: number): number {
-  if (!s.count) return 0
+  if (s.count === 0) return 0
   const x = (value - s.histMin) / s.binWidth
   if (x <= 0) return 0
   const h = s.histogram
@@ -123,7 +123,11 @@ export function cdf(s: ChannelStats, value: number): number {
   return (acc + h[i]! * (x - i)) / s.count
 }
 
-function emptyHistogram(min: number, max: number, isInt: boolean) {
+function emptyHistogram(
+  min: number,
+  max: number,
+  isInt: boolean,
+): Pick<ChannelStats, 'histogram' | 'histMin' | 'binWidth'> {
   if (!Number.isFinite(min) || !Number.isFinite(max)) {
     return { histogram: new Uint32Array(1), histMin: 0, binWidth: 1 }
   }
@@ -137,7 +141,7 @@ function emptyHistogram(min: number, max: number, isInt: boolean) {
       binWidth,
     }
   }
-  const span = max - min || 1
+  const span = max > min ? max - min : 1
   return { histogram: new Uint32Array(FLOAT_BINS), histMin: min, binWidth: span / FLOAT_BINS }
 }
 

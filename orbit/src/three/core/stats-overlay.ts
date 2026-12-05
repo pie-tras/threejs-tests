@@ -61,11 +61,11 @@ export class StatsOverlay {
     this.setVisible(false)
   }
 
-  private before = (): void => {
+  private readonly before = (): void => {
     this.stats.begin()
   }
 
-  private after = (): void => {
+  private readonly after = (): void => {
     this.stats.end()
     // Text updates are throttled; layout churn every frame would itself cost time.
     const now = performance.now()

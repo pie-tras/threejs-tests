@@ -21,7 +21,8 @@ import { Matrix4, Quaternion, Vector3 } from 'three'
 
 /** Raw API response for one sampled span. */
 export interface EphemerisResponse {
-  frame: 'EME2000'
+  /** Untrusted wire value — checked when a chunk is built (expected 'EME2000'). */
+  frame: string
   /** ITRF93 (high precision), IAU_EARTH (fallback outside ITRF93 coverage), or mixed. */
   earthFrame: string
   /** MOON_ME (DE440), IAU_MOON (fallback), or mixed. */
@@ -76,13 +77,20 @@ export function createEphemerisState(): EphemerisState {
 export class HttpEphemerisSource implements EphemerisSource {
   constructor(private readonly baseUrl: string) {}
 
-  async fetch(startMs: number, endMs: number, stepS: number, signal?: AbortSignal) {
+  async fetch(
+    startMs: number,
+    endMs: number,
+    stepS: number,
+    signal?: AbortSignal,
+  ): Promise<EphemerisResponse> {
     const params = new URLSearchParams({
       start: String(startMs),
       end: String(endMs),
       step: String(stepS),
     })
-    const res = await fetch(`${this.baseUrl.replace(/\/$/, '')}/ephemeris?${params}`, { signal })
+    const res = await fetch(`${this.baseUrl.replace(/\/$/, '')}/ephemeris?${params}`, {
+      signal: signal ?? null,
+    })
     if (!res.ok) {
       const detail = await res.text().catch(() => '')
       throw new Error(`ephemeris request failed (${res.status}) ${detail}`.trim())
@@ -228,7 +236,7 @@ export class EphemerisCache {
   evaluate(timeMs: number, out: EphemerisState): boolean {
     const key = this.keyFor(timeMs)
     const chunk = this.chunks.get(key)
-    if (!chunk || !chunk.covers(timeMs)) return false
+    if (chunk?.covers(timeMs) !== true) return false
     // LRU touch
     this.chunks.delete(key)
     this.chunks.set(key, chunk)
@@ -243,7 +251,9 @@ export class EphemerisCache {
   load(timeMs: number): Promise<void> {
     const key = this.keyFor(timeMs)
     if (timeMs - key > this.chunkMs - this.prefetchMs) {
-      this.loadChunk(key + this.chunkMs).catch(() => {}) // best effort
+      this.loadChunk(key + this.chunkMs).catch(() => {
+        // Best-effort prefetch: a failure is retried when the chunk is needed.
+      })
     }
     return this.loadChunk(key)
   }
@@ -289,8 +299,10 @@ export class EphemerisCache {
       .then((data) => {
         this.chunks.set(key, new Chunk(data))
         this.failedAt.delete(key)
-        while (this.chunks.size > this.maxChunks) {
-          this.chunks.delete(this.chunks.keys().next().value!)
+        // Evict least-recently-used (Map iteration order = insertion / touch order).
+        for (const oldest of this.chunks.keys()) {
+          if (this.chunks.size <= this.maxChunks) break
+          this.chunks.delete(oldest)
         }
       })
       .catch((err: unknown) => {

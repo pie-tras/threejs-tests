@@ -23,7 +23,8 @@ export interface OemSummary {
 /** Interpolated states; times are explicit since the last step can be uneven. */
 export interface OemStates {
   key: string
-  frame: 'EME2000'
+  /** Untrusted wire value (the API always sends 'EME2000'). */
+  frame: string
   count: number
   timesMs: number[]
   positionKm: number[]
@@ -51,33 +52,45 @@ export class OemClient {
   }
 
   /** States over [startMs, endMs] ∩ coverage, every `stepS` seconds (plus the end). */
-  states(key: string, startMs: number, endMs: number, stepS: number, signal?: AbortSignal) {
+  states(
+    key: string,
+    startMs: number,
+    endMs: number,
+    stepS: number,
+    signal?: AbortSignal,
+  ): Promise<OemStates> {
     const params = new URLSearchParams({
       start: String(startMs),
       end: String(endMs),
       step: String(stepS),
     })
-    return this.request<OemStates>(`/oem/${encodeURIComponent(key)}/states?${params}`, { signal })
+    return this.request<OemStates>(`/oem/${encodeURIComponent(key)}/states?${params}`, {
+      signal: signal ?? null,
+    })
   }
 
   private async request<T>(path: string, init?: RequestInit): Promise<T> {
     const res = await fetch(`${this.baseUrl.replace(/\/$/, '')}${path}`, init)
-    const body = await res.json().catch(() => null)
-    if (!res.ok) {
-      const message = body && typeof body.error === 'string' ? body.error : res.statusText
-      throw new Error(message)
-    }
+    const body: unknown = await res.json().catch(() => null)
+    if (!res.ok) throw new Error(errorMessage(body) ?? res.statusText)
     return body as T
   }
 }
 
+/** The API's `{ "error": "..." }` message, if `body` is one. */
+export function errorMessage(body: unknown): string | undefined {
+  if (typeof body === 'object' && body !== null && 'error' in body) {
+    return typeof body.error === 'string' ? body.error : undefined
+  }
+  return undefined
+}
+
 /** Keys are URL path segments; mirror the API's rule. */
 export function sanitizeOemKey(name: string): string {
-  return (
-    name
-      .replace(/\.[^.]*$/, '') // drop extension
-      .replace(/[^A-Za-z0-9._-]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 64) || 'oem'
-  )
+  const key = name
+    .replace(/\.[^.]*$/, '') // drop extension
+    .replace(/[^A-Za-z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64)
+  return key.length > 0 ? key : 'oem'
 }

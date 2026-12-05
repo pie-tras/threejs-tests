@@ -44,7 +44,7 @@ const view = useSceneView(
   },
 )
 
-function showImage(v: ImageView, img: RasterImage | null) {
+function showImage(v: ImageView, img: RasterImage | null): void {
   try {
     const stats = v.setImage(img ? toRaw(img) : null, toRaw(props.imageStats) ?? undefined)
     emit('image-stats', stats ? markRaw(stats) : null)
