@@ -11,7 +11,7 @@ import {
 } from 'three'
 import { DAY_NIGHT_GLSL } from './materials'
 import { COLOR, DATA, type Ktx2TextureLoader } from '../core/ktx2'
-import { ATMOSPHERE_DEFINES, ATMOSPHERE_GLSL } from './atmosphere'
+import { ATMOSPHERE_GLSL, SURFACE_ATMOSPHERE_DEFINES } from './atmosphere'
 import { LAYER } from '../core/hdr-pipeline'
 import { disposeObject } from '../core/util'
 import { EARTH_RADIUS_KM } from './frames'
@@ -24,6 +24,8 @@ export interface EarthOptions {
   nightTextureUrl: string
   waterTextureUrl: string
   normalTextureUrl: string
+  /** Atmosphere transmittance LUT (createTransmittanceLut). */
+  transmittance: Texture
   anisotropy?: number
   radius?: number
   widthSegments?: number
@@ -34,13 +36,16 @@ export interface EarthOptions {
 export interface EarthLook {
   /** Terrain relief: multiplies the normal map's slopes (1 = as baked). */
   relief: number
-  /** Ocean microfacet roughness (GGX); lower = tighter, brighter sun glint. */
+  /**
+   * Ocean microfacet roughness (GGX). 0.5 matches Cox-Munk wave slopes in a
+   * ~7 m/s wind; lower = tighter, brighter glint (calm sea).
+   */
   oceanRoughness: number
   /** Atmosphere scattering on the surface (haze, reddened sunlight). */
   atmosphere: boolean
 }
 
-export const DEFAULT_EARTH_LOOK: EarthLook = { relief: 3, oceanRoughness: 0.3, atmosphere: true }
+export const DEFAULT_EARTH_LOOK: EarthLook = { relief: 3, oceanRoughness: 0.5, atmosphere: true }
 
 type MapName = 'uDay' | 'uNight' | 'uWater' | 'uNormal'
 type MapFlag = 'uHasDay' | 'uHasNight' | 'uHasWater' | 'uHasNormal'
@@ -62,6 +67,7 @@ interface EarthUniforms {
   uRelief: IUniform<number>
   uOceanRoughness: IUniform<number>
   uAtmosphere: IUniform<boolean>
+  uTransmittance: IUniform<Texture>
 }
 
 const VERTEX = /* glsl */ `
@@ -101,6 +107,7 @@ const FRAGMENT = /* glsl */ `
   uniform float uRelief;
   uniform float uOceanRoughness;
   uniform bool uAtmosphere;
+  uniform sampler2D uTransmittance;
   varying vec2 vUv;
   varying vec3 vNormalWorld;
   varying vec3 vWorldPos;
@@ -109,8 +116,11 @@ const FRAGMENT = /* glsl */ `
   ${ATMOSPHERE_GLSL}
 
   // GGX specular x cos: height-correlated Smith visibility, Schlick Fresnel.
+  // Guarded for v ~ -l (Sun behind the limb: half vector undefined).
   float ggxSpecular(vec3 n, vec3 v, vec3 l, float roughness, float f0) {
-    vec3 h = normalize(v + l);
+    vec3 hv = v + l;
+    if (dot(hv, hv) < 1e-6) return 0.0;
+    vec3 h = normalize(hv);
     float nl = max(dot(n, l), 0.0);
     float nv = max(dot(n, v), 1e-4);
     float nh = max(dot(n, h), 0.0);
@@ -163,10 +173,20 @@ const FRAGMENT = /* glsl */ `
       vec2 tp = raySphere(ro, rd, R_PLANET);
       float tSurface = tp.y > tp.x ? max(tp.x, 0.0) : length(vWorldPos - ro);
       float t0 = max(raySphere(ro, rd, R_ATMO).x, 0.0);
-      vec3 inscatter, transmittance;
-      atmIntegrate(ro, rd, t0, tSurface, L, inscatter, transmittance);
-      color = color * transmittance + inscatter;
+      vec3 entry = ro + rd * t0;
+      if (dot(entry, L) < SHADOW_MU * length(entry) && dot(n, L) < SHADOW_MU) {
+        // Whole path in the night: no sunlight to scatter, just dim the lights.
+        color *= atmTransmittance(ro, rd, t0, tSurface);
+      } else {
+        vec3 inscatter, transmittance;
+        atmIntegrate(ro, rd, t0, tSurface, L, inscatter, transmittance);
+        color = color * transmittance + inscatter;
+      }
     }
+    // Keep the HDR buffer finite: one NaN / Inf pixel smears into a flickering
+    // block through the bloom blur.
+    color = min(color, vec3(1e4));
+    if (any(isnan(color))) color = vec3(0.0);
     gl_FragColor = vec4(color, 1.0);
     #include <colorspace_fragment>
   }
@@ -211,9 +231,10 @@ export class Earth {
       uRelief: { value: DEFAULT_EARTH_LOOK.relief },
       uOceanRoughness: { value: DEFAULT_EARTH_LOOK.oceanRoughness },
       uAtmosphere: { value: DEFAULT_EARTH_LOOK.atmosphere },
+      uTransmittance: { value: options.transmittance },
     }
     this.material = new ShaderMaterial({
-      defines: { ...ATMOSPHERE_DEFINES },
+      defines: { ...SURFACE_ATMOSPHERE_DEFINES },
       vertexShader: VERTEX,
       fragmentShader: FRAGMENT,
       uniforms: this.uniforms,

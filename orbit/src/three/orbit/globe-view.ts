@@ -15,7 +15,7 @@ import { HdrPipeline, LAYER, type HdrSettings } from '../core/hdr-pipeline'
 import { DATA, joinUrl, Ktx2TextureLoader } from '../core/ktx2'
 import { setLayerDeep } from '../core/util'
 import { StarField } from './starfield'
-import { AtmosphereShell } from './atmosphere'
+import { AtmosphereShell, createTransmittanceLut, renderTransmittanceLut } from './atmosphere'
 import { sphereOccluder } from '../core/label-layer'
 import { geodeticToEcef, moonPhase } from './geo'
 import { LABEL_IDS, type GroundStation } from './labels'
@@ -242,6 +242,7 @@ export class GlobeView extends SceneView<PerspectiveCamera> {
     this.hdr = new HdrPipeline(options.graphics)
     this.hdr.setSize(this.viewport.size.pixelWidth, this.viewport.size.pixelHeight)
     this.viewport.setRenderFunction(this.hdr.render)
+    ;(window as unknown as Record<string, unknown>)['__globe'] = this
     this.onDispose(this.viewport.onResize((s) => this.hdr.setSize(s.pixelWidth, s.pixelHeight)))
     this.onDispose(() => {
       this.viewport.setRenderFunction(null)
@@ -267,8 +268,18 @@ export class GlobeView extends SceneView<PerspectiveCamera> {
     )
     this.onDispose(() => this.stars.dispose())
 
+    // Atmosphere transmittance, precomputed once (shared by Earth and the sky shell).
+    const lut = createTransmittanceLut(renderer)
+    const refillLut = (): void => renderTransmittanceLut(renderer, lut)
+    this.viewport.canvas.addEventListener('webglcontextrestored', refillLut)
+    this.onDispose(() => {
+      this.viewport.canvas.removeEventListener('webglcontextrestored', refillLut)
+      lut.dispose()
+    })
+
     this.earth = new Earth({
       loader: this.ktx2,
+      transmittance: lut.texture,
       dayTextureUrl: joinUrl(textures, 'earth-day.ktx2'),
       nightTextureUrl: joinUrl(textures, 'earth-night.ktx2'),
       waterTextureUrl: joinUrl(textures, 'earth-water.ktx2'),
@@ -282,7 +293,7 @@ export class GlobeView extends SceneView<PerspectiveCamera> {
     )
 
     // Sky / limb glow; shares the Earth's Sun direction vector.
-    this.atmosphere = new AtmosphereShell(this.earth.sunDirection)
+    this.atmosphere = new AtmosphereShell(this.earth.sunDirection, lut.texture)
     this.scene.add(this.atmosphere.mesh)
     this.onDispose(() => this.atmosphere.dispose())
     if (options.graphics?.atmosphere === false) this.setAtmosphere(false)

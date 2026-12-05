@@ -83,8 +83,12 @@ reset), bloom strength (0 = off), the atmosphere and the tone curve. They're sav
   sunlight that gets through the atmosphere. Terrain normals come from
   `earth-normal.ktx2`, with relief exaggerated 3× (`EarthLook.relief`); their
   east / north frame is rebuilt from the sphere.
-- **Ocean** (from `earth-water.ktx2`): adds Sun glint with a GGX microfacet model
-  (roughness 0.3, Fresnel with water's F0 of 0.02, so it brightens toward the limb).
+- **Ocean** (from `earth-water.ktx2`): adds Sun glint with a GGX microfacet model.
+  Roughness is 0.5, matching measured (Cox–Munk) wave slopes in about 7 m/s of
+  wind: a broad, soft glint rather than a mirror spot. Fresnel uses water's F0 of
+  0.02, so it brightens toward the limb at sunrise / sunset.
+- **No NaN / Inf in the HDR buffer:** output is clamped. One bad pixel would
+  otherwise smear into a flickering block through the bloom blur.
 - **Night:** city lights fade in through civil twilight.
 
 **Atmosphere** (`atmosphere.ts`): single scattering, ray-marched per pixel.
@@ -96,7 +100,15 @@ reset), bloom strength (0 = off), the atmosphere and the tone curve. They're sav
     haze along the view ray (surface × transmittance + inscattered light).
   - A shell mesh adds the sky glow for view rays that miss the planet. It draws its
     inside faces, so it works with the camera inside the atmosphere too.
-- Cost: 16 view samples × 6 sunward samples per pixel (`ATMOSPHERE_DEFINES`).
+- **Transmittance lookup texture.** How much sunlight reaches each point, and how
+  reddened it is, is precomputed once into a 256×64 half-float texture (Bruneton's
+  (r, μ) parameterisation, 64 samples per texel). Each view sample then costs one
+  texture read instead of a march toward the Sun. The edge of the planet's shadow
+  is softened over the Sun's angular size.
+- **Samples per pixel:** 16 along limb / sky rays, 12 over the surface. Rays
+  entirely in the night take a 4-sample transmittance-only path.
+- **Cost:** about 40% less than the first version, measured in software rendering
+  (where shader cost dominates).
 - The blue band and orange sunsets are prominent from low orbit. From a
   whole-Earth view the glow is physically thin (about a pixel), as in DSCOVR
   photos.
