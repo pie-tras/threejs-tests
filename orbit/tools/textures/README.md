@@ -61,16 +61,25 @@ Useful global options:
 
 ## Assets
 
-| Output              | Source                                                                                                            | Size          | Command               |
-| ------------------- | ----------------------------------------------------------------------------------------------------------------- | ------------- | --------------------- |
-| `earth-day.ktx2`    | [Blue Marble Next Generation](https://visibleearth.nasa.gov/collection/1484/blue-marble) (pick a month)           | 8192×4096     | `color`               |
-| `earth-night.ktx2`  | [Black Marble 2016](https://earthobservatory.nasa.gov/features/NightLights)                                       | 8192×4096     | `color`               |
-| `earth-clouds.ktx2` | [Blue Marble 2002 clouds](https://visibleearth.nasa.gov/images/57747/blue-marble-clouds)                          | 8192×4096     | `gray`                |
-| `earth-water.ktx2`  | water mask (white = water), e.g. the current `specular` map                                                       | 4096×2048     | `gray`                |
-| `earth-normal.ktx2` | elevation: [ETOPO 2022](https://www.ncei.noaa.gov/products/etopo-global-relief-model) or Visible Earth topography | 4096×2048     | `normal --body earth` |
-| `moon-color.ktx2`   | [CGI Moon Kit](https://svs.gsfc.nasa.gov/4720) colour (LROC WAC)                                                  | 2048×1024     | `color`               |
-| `moon-normal.ktx2`  | CGI Moon Kit displacement (LOLA, float km)                                                                        | 2048×1024     | `normal --body moon`  |
-| `stars.ktx2`        | [Deep Star Maps 2020](https://svs.gsfc.nasa.gov/4851): 8k EXR, **celestial** coordinates                          | 2048 per face | `starcube`            |
+| Output                | Source                                                                                                            | Size                     | Command               |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------- | ------------------------ | --------------------- |
+| `earth-day.ktx2`      | [Blue Marble Next Generation](https://visibleearth.nasa.gov/collection/1484/blue-marble) (pick a month)           | 8192×4096                | `color`               |
+| `earth-night.ktx2`    | [Black Marble 2016](https://earthobservatory.nasa.gov/features/NightLights)                                       | 8192×4096                | `color`               |
+| `earth-clouds.ktx2`   | [Blue Marble 2002 clouds](https://visibleearth.nasa.gov/images/57747/blue-marble-clouds)                          | 8192×4096                | `gray`                |
+| `earth-water.ktx2`    | water mask (white = water), e.g. the current `specular` map                                                       | 4096×2048                | `gray`                |
+| `earth-normal.ktx2`   | elevation: [ETOPO 2022](https://www.ncei.noaa.gov/products/etopo-global-relief-model) or Visible Earth topography | 4096×2048                | `normal --body earth` |
+| `moon-color.ktx2`     | [CGI Moon Kit](https://svs.gsfc.nasa.gov/4720) colour (LROC WAC), largest TIFF                                    | 2048×1024                | `color`               |
+| `moon-normal.ktx2`    | CGI Moon Kit displacement (LOLA, float km), 64 px/deg                                                             | 2048×1024                | `normal --body moon`  |
+| `moon-color-hi.ktx2`  | same as `moon-color`                                                                                              | 8192×4096 (or 4096×2048) | `color`               |
+| `moon-normal-hi.ktx2` | same as `moon-normal`                                                                                             | 8192×4096                | `normal --body moon`  |
+| `stars.ktx2`          | [Deep Star Maps 2020](https://svs.gsfc.nasa.gov/4851): 8k EXR, **celestial** coordinates                          | 2048 per face            | `starcube`            |
+
+The Moon has two tiers. The 2k pair is always loaded; it's plenty while the Moon is
+a small disc. The `-hi` pair is loaded on demand when the camera focuses on the Moon
+(about 2 km of surface per screen pixel when it fills a 1080p view; 8k is 1.3 km per
+texel). The normal map carries most of the visible detail, so the hi colour map can
+be 4096×2048 (`MOON_HI_COLOR_SIZE`) with little visible loss. The 8k normal map
+needs the 64 px/degree LOLA file: the 16 px/degree one is only 5760 wide.
 
 Expected GPU memory (decoded to BC7 / BC6H at 1 byte per pixel, plus a third for
 mipmaps): about 43 MB per 8192×4096 map, 11 MB per 4096×2048 map, and 32 MB for the
