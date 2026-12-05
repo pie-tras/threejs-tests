@@ -157,6 +157,12 @@ cd ../anise-util && cargo run --release -- serve   # http://127.0.0.1:8787
 cargo run --release -- check                       # optional: verify frame conventions
 ```
 
+### Textures
+
+Globe, Moon and star textures are KTX2 files in `public/textures/`, generated from
+NASA sources with the scripts in [`tools/textures/`](tools/textures/README.md)
+(only the generated files are committed).
+
 ### OEMs
 
 Upload a CCSDS OEM from the Spacecraft panel (or `curl --data-binary @file.oem -X POST
