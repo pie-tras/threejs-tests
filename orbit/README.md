@@ -13,18 +13,26 @@ src/three/              framework-agnostic three.js code
     scene-view.ts       SceneView base: viewport + scene + camera, controls wiring,
                         stats overlay, ordered disposal
     stats-overlay.ts    three.js Stats + renderer.info in the view's corners
+    label-layer.ts      HTML labels at world points (host markup, scene placement,
+                        optional line-of-sight occluder)
     util.ts             disposal, reusable line buffers
   orbit/
     globe-view.ts       GlobeView: Earth, Moon, Sun, OEM spacecraft in 3D (EME2000)
     ground-track-view.ts GroundTrackView: day map + night overlay, sub-satellite tracks
     ephemeris*.ts       ephemeris API client, chunk cache, per-view follower
-    geo.ts              EME2000 → Earth-fixed near an epoch, ECEF → geodetic lon/lat
+    geo.ts              EME2000 → Earth-fixed near an epoch, ECEF ↔ geodetic (WGS84)
+    orbit-math.ts       two-body helpers: period, Kepler propagation, osculating
+                        orbit, classical elements
+    target-stats.ts     altitude / speed / sub-point / elements of a spacecraft at a time
+    labels.ts           label ids shared by views and hosts, GroundStation
     satellite-track.ts  OEM states per spacecraft (chunked, Hermite-interpolated)
   image/                ImageView (raster on a quad, GPU stretch), stats, stretch LUTs
   vue/useSceneView.ts   mounts a SceneView for a component's lifetime
 src/components/
-  orbit/OrbitView.vue   Orbit tool: owns clock, ephemeris cache, OEM library; mode
-                        select between OrbitGlobe.vue (3D) and GroundTrack.vue (2D)
+  orbit/OrbitView.vue   Orbit tool: owns clock, ephemeris cache, OEM library, ground
+                        stations and target; mode select between OrbitGlobe.vue (3D)
+                        and GroundTrack.vue (2D)
+  orbit/TargetCard.vue  target picker, follow-camera switch, live stats table
   image/ImageProcessor.vue  Image tool: owns image, stats, stretch and its ImageView
 src/plugins/vuetify.ts  Vuetify (dark theme, compact defaults; components auto-imported)
 src/App.vue             tool tabs
@@ -41,6 +49,48 @@ The two orbit modes read the same `SimClock` and share the `EphemerisCache` and 
 `SatelliteTrack`s (created per OEM by `useOemLibrary`), so switching mode refetches
 nothing.
 
+### Labels, ground stations, target
+
+Both views label the Sun, Moon, spacecraft and ground stations with Vuetify markup
+in an overlay; the scene positions each `[data-label]` element every render through
+`LabelLayer`, so three.js code stays UI-agnostic. On the globe a label shows only
+while there is a direct line of sight from the camera (the segment to the object
+misses the Earth — `sphereOccluder`): corner-bracket reticles for spacecraft and, larger
+so the disc clears them, for the Sun and Moon (name only, no icon). Ground stations are plain data in `OrbitView.vue`
+(`GROUND_STATIONS`: name, geodetic lat / lon); they turn with the globe and sit on
+the ground-track map.
+
+View options → Labels has, per group (spacecraft, Sun & Moon, ground stations), a
+**Show** toggle (both modes) and an **Occluded** toggle (3D): with it on, a label
+stays visible while its object is hidden by the Earth, greyed and italic. The host
+opts in per element with `data-label-occluded="show"`; LabelLayer then marks the
+element `data-occluded` while blocked instead of hiding it.
+
+The **target** spacecraft is picked in the top bar (or by clicking an OEM in the
+list). Its live state is broadcast-style telemetry centred at the top of the scene
+(speed km/h, altitude above WGS84, OEM data vs two-body estimate). Every
+spacecraft label carries its geodetic latitude / longitude. The panel's orbit card lists the osculating elements
+(periapsis / apoapsis altitude, eccentricity, inclination, RAAN, argument of
+periapsis, true anomaly, semi-major axis, period).
+
+3D camera modes (top bar, next to the target):
+
+- **Earth** — orbit around Earth's centre.
+- **Focus** — centred on the target and carried along with it; rotate /
+  zoom work around the craft (kept above the surface).
+- **Track** — locked above the target looking straight down at Earth's
+  centre, far enough out that the whole disk fits the view, with the craft's
+  velocity pointing up the screen. Rotation is off; the mouse wheel zooms along the
+  same line (camera height above the craft, from 100 km out to 6× the default).
+
+Only shown OEMs can be targets: hiding the target (eye button on the OEM) moves the
+target to the first shown OEM, or to **None** when every OEM is hidden. **None** can
+also be picked in the dropdown. With no target there is no HUD and the camera returns
+to Earth.
+
+Label options are saved in `localStorage` under
+`orbit-tool.orbit-view.label-options.v1` (namespaced: COSMOS tools share an origin).
+
 ### Ground track
 
 Plate carrée map in degrees (x = lon, y = geodetic lat). Day/night is computed per
@@ -54,9 +104,10 @@ fades out, future passes shift hue away from the satellite colour — so the ord
 of passes is readable. Dashes are phased by time rather than by distance from the
 window start, so they stay pinned to the track instead of crawling.
 
-Sub-solar / sub-lunar points (MDI sun and moon-phase icons) and satellite names
-are Vuetify markup in an overlay; the scene positions them each render through
-`LabelLayer` (`core/label-layer.ts`), so three.js code stays UI-agnostic. Points are taken to the Earth-fixed frame by
+Sub-solar / sub-lunar points (MDI sun and moon-phase icons), stations and
+satellite names are labelled (see above); latitude / longitude graticule labels are
+pinned to the visible left and top edges, so they stay readable at any pan / zoom,
+and the pointer's lat / lon shows bottom right. Points are taken to the Earth-fixed frame by
 spinning the Earth at the sidereal rate from the current ephemeris sample, which is
 accurate to well under a metre over a day-long window (`geo.ts`), so one ephemeris
 sample serves the whole track.
@@ -69,7 +120,6 @@ as shader uniforms and the curve as a 1024-entry LUT (linear, sqrt, log, asinh,
 histogram equalisation — a custom curve editor would just write the LUT).
 Statistics (per-channel histograms, min/max/mean/σ, percentiles) are computed once
 on the CPU when an image is loaded.
-
 
 ## Type safety
 

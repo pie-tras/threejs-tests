@@ -145,3 +145,69 @@ export function propagateKepler(
   outR.set(x * p.x + y * q.x, x * p.y + y * q.y, x * p.z + y * q.z)
   return true
 }
+
+/** Classical orbital elements of the osculating two-body orbit through a state. */
+export interface OrbitalElements {
+  /** Semi-major axis, km (negative for hyperbolic orbits). */
+  semiMajorAxisKm: number
+  eccentricity: number
+  /** Inclination, degrees. */
+  inclinationDeg: number
+  /** Right ascension of the ascending node, degrees [0, 360); NaN if equatorial. */
+  raanDeg: number
+  /** Argument of periapsis, degrees [0, 360); NaN if circular or equatorial. */
+  argPeriapsisDeg: number
+  /** True anomaly, degrees [0, 360); NaN if circular. */
+  trueAnomalyDeg: number
+  /** Periapsis / apoapsis radius, km (apoapsis Infinity when unbound). */
+  periapsisRadiusKm: number
+  apoapsisRadiusKm: number
+  /** Orbital period, s; null if unbound. */
+  periodS: number | null
+}
+
+/**
+ * Osculating classical elements from an inertial state (km, km/s). Angles are
+ * referred to the frame of r and v (EME2000 here: RAAN from the J2000 equinox).
+ * Returns null for degenerate (radial / zero) states.
+ */
+export function orbitalElements(
+  r: Vector3,
+  v: Vector3,
+  mu = MU_EARTH_KM3_S2,
+): OrbitalElements | null {
+  const rMag = r.length()
+  if (!(rMag > 0)) return null
+  const h = new Vector3().crossVectors(r, v)
+  const hMag = h.length()
+  if (!(hMag > 0)) return null
+  const ecc = new Vector3()
+    .crossVectors(v, h)
+    .divideScalar(mu)
+    .addScaledVector(r, -1 / rMag)
+  const e = ecc.length()
+  const node = new Vector3(-h.y, h.x, 0) // ẑ × h
+  const nMag = node.length()
+  const DEG = 180 / Math.PI
+  const wrap = (rad: number): number => (((rad * DEG) % 360) + 360) % 360
+  const angle = (a: Vector3, b: Vector3, sign: number): number => {
+    const c = Math.min(Math.max(a.dot(b) / (a.length() * b.length()), -1), 1)
+    const x = Math.acos(c)
+    return wrap(sign < 0 ? 2 * Math.PI - x : x)
+  }
+  const EPS = 1e-9
+  const energy = v.lengthSq() / 2 - mu / rMag
+  const a = -mu / (2 * energy)
+  const p = (hMag * hMag) / mu
+  return {
+    semiMajorAxisKm: a,
+    eccentricity: e,
+    inclinationDeg: Math.acos(Math.min(Math.max(h.z / hMag, -1), 1)) * DEG,
+    raanDeg: nMag > EPS * hMag ? wrap(Math.atan2(node.y, node.x)) : NaN,
+    argPeriapsisDeg: nMag > EPS * hMag && e > EPS ? angle(node, ecc, ecc.z) : NaN,
+    trueAnomalyDeg: e > EPS ? angle(ecc, r, r.dot(v)) : NaN,
+    periapsisRadiusKm: p / (1 + e),
+    apoapsisRadiusKm: e < 1 ? p / (1 - e) : Infinity,
+    periodS: e < 1 && a > 0 ? 2 * Math.PI * Math.sqrt((a * a * a) / mu) : null,
+  }
+}

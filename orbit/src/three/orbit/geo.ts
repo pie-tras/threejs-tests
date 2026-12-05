@@ -32,6 +32,38 @@ export function ecefToLonLat(r: Vector3, out: LonLat): LonLat {
   return out
 }
 
+/** Geodetic position: lon / lat in degrees, height above the WGS84 ellipsoid in km. */
+export interface Geodetic extends LonLat {
+  heightKm: number
+}
+
+/** Body-fixed (ECEF) km → geodetic lon / lat / height (Bowring; see ecefToLonLat). */
+export function ecefToGeodetic(r: Vector3, out: Geodetic): Geodetic {
+  ecefToLonLat(r, out)
+  const lat = out.lat / RAD
+  const s = Math.sin(lat)
+  const n = WGS84_A_KM / Math.sqrt(1 - E2 * s * s)
+  const p = Math.hypot(r.x, r.y)
+  // Two forms, each well-conditioned away from where the other isn't (poles / equator).
+  out.heightKm = Math.abs(s) < 0.7 ? p / Math.cos(lat) - n : r.z / s - n * (1 - E2)
+  return out
+}
+
+/** Geodetic lon / lat (degrees) / height (km) → body-fixed (ECEF) km. */
+export function geodeticToEcef(
+  lonDeg: number,
+  latDeg: number,
+  heightKm: number,
+  out: Vector3,
+): Vector3 {
+  const lat = latDeg / RAD
+  const lon = lonDeg / RAD
+  const s = Math.sin(lat)
+  const n = WGS84_A_KM / Math.sqrt(1 - E2 * s * s)
+  const c = (n + heightKm) * Math.cos(lat)
+  return out.set(c * Math.cos(lon), c * Math.sin(lon), (n * (1 - E2) + heightKm) * s)
+}
+
 /**
  * Converts EME2000 vectors to Earth-fixed ones at times near a reference epoch.
  *

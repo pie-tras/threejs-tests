@@ -111,6 +111,11 @@ export class Satellite {
     this.marker.visible = true
   }
 
+  /** Marker position (EME2000 km), or null while hidden. Live: don't keep it. */
+  get markerPosition(): Readonly<Vector3> | null {
+    return this.marker.visible ? this.marker.position : null
+  }
+
   /** Replace the data path polyline (packed xyz, EME2000 km). */
   setPath(xyz: Float32Array): void {
     setLinePositions(this.path, xyz)

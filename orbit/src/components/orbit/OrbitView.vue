@@ -1,14 +1,28 @@
 <script setup lang="ts">
-import { markRaw, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import { computed, markRaw, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { DEBUG_COLORS } from '../../three/orbit/debug-overlay'
 import { EphemerisCache, HttpEphemerisSource } from '../../three/orbit/ephemeris'
-import type { CameraUp, EphemerisStatus } from '../../three/orbit/globe-view'
+import type { CameraMode, CameraUp, EphemerisStatus } from '../../three/orbit/globe-view'
+import type { GroundStation } from '../../three/orbit/labels'
 import { OemClient } from '../../three/orbit/oem-client'
 import { SimClock } from '../../three/orbit/sim-clock'
 import { ephemerisStatusText } from './ephemeris-status'
 import GroundTrack from './GroundTrack.vue'
 import OemPanel from './OemPanel.vue'
 import OrbitGlobe from './OrbitGlobe.vue'
+import CameraModeToggle from './CameraModeToggle.vue'
+import {
+  LABEL_GROUPS,
+  loadLabelOptions,
+  saveLabelOptions,
+  type LabelGroup,
+  type LabelGroupOptions,
+  type LabelOptions,
+} from './label-options'
+import LabelOptionRow from './LabelOptionRow.vue'
+import TargetCard from './TargetCard.vue'
+import TargetSelect from './TargetSelect.vue'
+import TelemetryHud from './TelemetryHud.vue'
 import TimeControls from './TimeControls.vue'
 import { useOemLibrary } from './useOemLibrary'
 
@@ -29,6 +43,57 @@ const ephemeris = markRaw(new EphemerisCache(new HttpEphemerisSource(API_BASE)))
 const library = useOemLibrary(markRaw(new OemClient(API_BASE)))
 onMounted(() => void library.refresh())
 onBeforeUnmount(() => clock.dispose())
+
+/** Ground stations shown in both modes (view data; edit here). */
+const GROUND_STATIONS: readonly GroundStation[] = [
+  { name: 'Svalbard', lat: 78.23, lon: 15.39 },
+  { name: 'Fairbanks', lat: 64.86, lon: -147.85 },
+  { name: 'Wallops', lat: 37.94, lon: -75.46 },
+  { name: 'Hartebeesthoek', lat: -25.89, lon: 27.69 },
+  { name: 'Troll', lat: -72.01, lon: 2.53 },
+  { name: 'McMurdo', lat: -77.85, lon: 166.67 },
+]
+
+/**
+ * Target spacecraft (telemetry HUD, orbit card, camera modes); null = none. Only
+ * shown (not hidden) OEMs can be targets. When the target is removed or hidden it
+ * moves to the first shown OEM — or to none when every OEM is hidden, or when the
+ * user picked "None".
+ */
+const targetKey = ref<string | null>(null)
+const cameraMode = ref<CameraMode>('earth')
+let noneChosen = false
+watch(
+  library.visibleSatellites,
+  (list) => {
+    if (targetKey.value !== null && list.some((s) => s.track.key === targetKey.value)) return
+    // The target went away (hidden / removed): the camera returns to Earth.
+    if (targetKey.value !== null) cameraMode.value = 'earth'
+    targetKey.value = noneChosen ? null : (list[0]?.track.key ?? null)
+  },
+  { immediate: true },
+)
+const target = computed(
+  () => library.visibleSatellites.value.find((s) => s.track.key === targetKey.value) ?? null,
+)
+function setTarget(key: string | null): void {
+  noneChosen = key === null
+  targetKey.value = key
+}
+
+// Clearing the target (picked None, or hidden / removed) returns the camera to Earth.
+watch(target, (t) => {
+  if (!t) cameraMode.value = 'earth'
+})
+function setCameraMode(m: CameraMode): void {
+  cameraMode.value = m
+}
+
+const labelOptions = shallowRef<LabelOptions>(loadLabelOptions())
+function setLabelOptions(group: LabelGroup, options: LabelGroupOptions): void {
+  labelOptions.value = { ...labelOptions.value, [group]: options }
+  saveLabelOptions(labelOptions.value)
+}
 
 type Mode = 'globe' | 'ground'
 const MODES: { title: string; value: Mode; props: { prependIcon: string } }[] = [
@@ -91,6 +156,19 @@ const DEBUG_LEGEND = [
       />
       <TimeControls :clock="clock" />
       <v-spacer />
+      <TargetSelect
+        :satellites="library.visibleSatellites.value"
+        :target-key="targetKey"
+        class="mr-2"
+        @change="setTarget"
+      />
+      <CameraModeToggle
+        v-if="mode === 'globe'"
+        :mode="cameraMode"
+        :disabled="!target"
+        class="mr-2"
+        @change="setCameraMode"
+      />
 
       <v-menu :close-on-content-click="false" location="bottom end">
         <template #activator="{ props: activator }">
@@ -116,6 +194,33 @@ const DEBUG_LEGEND = [
               label="Performance stats"
               @update:model-value="setStats"
             />
+            <div>
+              <div class="text-overline">Labels</div>
+              <v-table density="compact" class="label-options">
+                <thead>
+                  <tr>
+                    <th />
+                    <th>Show</th>
+                    <th
+                      title="3D: keep showing labels, greyed out, while the Earth hides the object"
+                    >
+                      Occluded
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <LabelOptionRow
+                    v-for="g in LABEL_GROUPS"
+                    :key="g.group"
+                    :group="g.group"
+                    :title="g.title"
+                    :options="labelOptions[g.group]"
+                    :occluded-available="mode === 'globe'"
+                    @change="setLabelOptions"
+                  />
+                </tbody>
+              </v-table>
+            </div>
           </v-card-text>
         </v-card>
       </v-menu>
@@ -133,7 +238,12 @@ const DEBUG_LEGEND = [
             v-if="mode === 'globe'"
             :clock="clock"
             :ephemeris="ephemeris"
-            :satellites="library.satellites.value"
+            :satellites="library.visibleSatellites.value"
+            :stations="GROUND_STATIONS"
+            :target-key="targetKey"
+            :camera-mode="cameraMode"
+            :camera-key="target?.track.key ?? null"
+            :label-options="labelOptions"
             :camera-up="cameraUp"
             :debug="debug"
             :stats="stats"
@@ -143,12 +253,25 @@ const DEBUG_LEGEND = [
             v-else
             :clock="clock"
             :ephemeris="ephemeris"
-            :satellites="library.satellites.value"
+            :satellites="library.visibleSatellites.value"
+            :stations="GROUND_STATIONS"
+            :target-key="targetKey"
+            :label-options="labelOptions"
             :stats="stats"
             @ephemeris-status="setEphemerisStatus"
           />
         </KeepAlive>
 
+        <TelemetryHud
+          v-if="target"
+          :key="target.track.key"
+          class="hud"
+          :clock="clock"
+          :ephemeris="ephemeris"
+          :track="target.track"
+          :name="target.track.summary.objectName ?? target.track.key"
+          :color="String(target.color)"
+        />
         <v-chip
           v-if="ephemerisStatus.state !== 'idle'"
           class="overlay status"
@@ -169,7 +292,19 @@ const DEBUG_LEGEND = [
 
       <aside class="panel" :class="{ open: panelOpen }">
         <div class="panel-content">
-          <OemPanel :library="library" :clock="clock" />
+          <TargetCard
+            v-if="target"
+            :target="target"
+            :clock="clock"
+            :ephemeris="ephemeris"
+            class="mb-2"
+          />
+          <OemPanel
+            :library="library"
+            :clock="clock"
+            :target-key="targetKey"
+            @set-target="setTarget"
+          />
         </div>
       </aside>
     </div>
@@ -207,6 +342,19 @@ const DEBUG_LEGEND = [
 }
 .legend {
   top: 8px;
+}
+.hud {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+}
+.label-options {
+  background: transparent;
+}
+.label-options th,
+.label-options td {
+  padding: 0 4px !important;
 }
 .swatch {
   display: inline-block;

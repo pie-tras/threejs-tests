@@ -28,6 +28,7 @@ import { DAY_NIGHT_GLSL, loadColorTexture } from './materials'
 import { propagateKepler } from './orbit-math'
 import { discTexture } from './satellite'
 import type { SatelliteTrack } from './satellite-track'
+import { GRATICULE_LATS, GRATICULE_LONS, LABEL_IDS, type GroundStation } from './labels'
 
 /*
  * World units are degrees: x = longitude (−180…180), y = geodetic latitude
@@ -72,12 +73,6 @@ const GREY_PAST_END = 0.6
 const HUE_SHIFT_FUTURE_END = 0.17
 const GREY = new Color(0.55, 0.55, 0.55)
 
-/** Label ids bound by the host (`data-label` attributes). */
-export const GROUND_LABELS = {
-  sun: 'sun',
-  moon: 'moon',
-  satellite: (key: string): string => `sat:${key}`,
-} as const
 /** Most zoomed in, relative to the fitted view. */
 const MAX_ZOOM_FACTOR = 24
 
@@ -184,6 +179,7 @@ export class GroundTrackView extends SceneView<OrthographicCamera> {
   private timeMs = NaN
   private fitZoom = 1
   private autoFit = true
+  private stationIds: string[] = []
 
   constructor(container: HTMLElement, options: GroundTrackViewOptions) {
     super(container, new OrthographicCamera(-1, 1, 1, -1, 0.1, 1000), {
@@ -219,6 +215,7 @@ export class GroundTrackView extends SceneView<OrthographicCamera> {
     })
 
     this.scene.add(createGraticule())
+    this.anchorGraticuleLabels()
 
     this.onMoonPhase = options.onMoonPhase
 
@@ -314,7 +311,7 @@ export class GroundTrackView extends SceneView<OrthographicCamera> {
       if (spec?.track !== entry.track || entry.color !== String(spec.color)) {
         disposeSatellite(entry)
         this.satellites.delete(key)
-        this.labels.setPosition(GROUND_LABELS.satellite(key), null)
+        this.labels.setPosition(LABEL_IDS.satellite(key), null)
       }
     }
     for (const [key, spec] of wanted) {
@@ -324,6 +321,17 @@ export class GroundTrackView extends SceneView<OrthographicCamera> {
       this.satellites.set(key, entry)
     }
     this.updateSatellites()
+    this.requestRender()
+  }
+
+  /** Show a label at each ground station (ids LABEL_IDS.station(name)). */
+  setGroundStations(stations: readonly GroundStation[]): void {
+    for (const id of this.stationIds) this.labels.setPosition(id, null)
+    this.stationIds = stations.map((s) => {
+      const id = LABEL_IDS.station(s.name)
+      this.labels.setPosition(id, new Vector3(wrapLon(s.lon), s.lat, 2))
+      return id
+    })
     this.requestRender()
   }
 
@@ -362,9 +370,9 @@ export class GroundTrackView extends SceneView<OrthographicCamera> {
     sun.normalize()
     this.uniforms.uHasSun.value = 1
     subPoint(sun, _ll)
-    this.labels.setPosition(GROUND_LABELS.sun, _p.set(_ll.lon, _ll.lat, 3))
+    this.labels.setPosition(LABEL_IDS.sun, _p.set(_ll.lon, _ll.lat, 3))
     subPoint(this.frame.toFixed(s.moonPositionKm, s.timeMs, _p), _ll)
-    this.labels.setPosition(GROUND_LABELS.moon, _p.set(_ll.lon, _ll.lat, 3))
+    this.labels.setPosition(LABEL_IDS.moon, _p.set(_ll.lon, _ll.lat, 3))
     this.onMoonPhase?.(moonPhase(s.sunPositionKm, s.moonPositionKm, ECLIPTIC_POLE))
     // Tracks are rebuilt against the new Earth orientation.
     for (const entry of this.satellites.values()) entry.builtAt = NaN
@@ -394,10 +402,10 @@ export class GroundTrackView extends SceneView<OrthographicCamera> {
       entry.marker.position.set(_ll.lon, _ll.lat, 3)
       entry.marker.material.color.copy(covered ? entry.dataColor : entry.estimateColor)
       entry.marker.visible = true
-      this.labels.setPosition(GROUND_LABELS.satellite(track.key), entry.marker.position)
+      this.labels.setPosition(LABEL_IDS.satellite(track.key), entry.marker.position)
     } else {
       entry.marker.visible = false
-      this.labels.setPosition(GROUND_LABELS.satellite(track.key), null)
+      this.labels.setPosition(LABEL_IDS.satellite(track.key), null)
     }
     this.requestRender()
 
@@ -434,6 +442,43 @@ export class GroundTrackView extends SceneView<OrthographicCamera> {
   }
 
   // --- Camera ----------------------------------------------------------------------
+
+  /**
+   * Graticule labels pinned to the visible map's left (latitudes) and top
+   * (longitudes) edges, so they stay readable at any pan / zoom; a line out of view
+   * hides its label.
+   */
+  private anchorGraticuleLabels(): void {
+    const edges = (): { left: number; top: number; halfW: number; halfH: number } => {
+      const { width, height } = this.viewport.size
+      const zoom = this.camera.zoom
+      const halfW = width / (2 * zoom)
+      const halfH = height / (2 * zoom)
+      const { x, y } = this.camera.position
+      return {
+        left: Math.max(x - halfW, -MAP_W / 2),
+        top: Math.min(y + halfH, MAP_H / 2),
+        halfW,
+        halfH,
+      }
+    }
+    for (const lat of GRATICULE_LATS) {
+      const p = new Vector3()
+      this.labels.setPosition(LABEL_IDS.lat(lat), () => {
+        const e = edges()
+        const y = this.camera.position.y
+        return Math.abs(lat - y) < e.halfH * 0.97 ? p.set(e.left, lat, 4) : null
+      })
+    }
+    for (const lon of GRATICULE_LONS) {
+      const p = new Vector3()
+      this.labels.setPosition(LABEL_IDS.lon(lon), () => {
+        const e = edges()
+        const x = this.camera.position.x
+        return Math.abs(lon - x) < e.halfW * 0.97 ? p.set(lon, e.top, 4) : null
+      })
+    }
+  }
 
   private updateZoomLimits(): void {
     const { width, height } = this.viewport.size
@@ -715,6 +760,10 @@ function disposeSatellite(s: GroundSatellite): void {
   s.marker.material.dispose()
 }
 
+function wrapLon(lon: number): number {
+  return ((((lon + 180) % 360) + 360) % 360) - 180
+}
+
 /** Constant-pixel-size round marker. */
 function createMarker(
   color: Color | number,
@@ -745,8 +794,8 @@ function createGraticule(): LineSegments {
     xyz.push(ax, ay, 1, bx, by, 1)
     colors.push(c, c, c, c, c, c)
   }
-  for (let lon = -150; lon <= 150; lon += 30) add(lon, -90, lon, 90, lon === 0)
-  for (let lat = -60; lat <= 60; lat += 30) add(-180, lat, 180, lat, lat === 0)
+  for (const lon of GRATICULE_LONS) add(lon, -90, lon, 90, lon === 0)
+  for (const lat of GRATICULE_LATS) add(-180, lat, 180, lat, lat === 0)
   const geometry = new BufferGeometry()
   geometry.setAttribute('position', new Float32BufferAttribute(xyz, 3))
   geometry.setAttribute('color', new Float32BufferAttribute(colors, 3))
