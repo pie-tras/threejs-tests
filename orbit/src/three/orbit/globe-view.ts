@@ -125,8 +125,13 @@ const FOLLOW_MIN_DISTANCE_KM = 50
 const UNFOLLOW_DISTANCE_KM = EARTH_RADIUS_KM * 3.5
 /** 'track': the Earth's disk spans this fraction of the narrower half field of view. */
 const TRACK_DISK_FILL = 0.8
-/** 'track': minimum camera height above the craft (for high orbits). */
+/** 'track': default minimum camera height above the craft (for high orbits). */
 const TRACK_MIN_ABOVE_KM = EARTH_RADIUS_KM * 0.5
+/** 'track': closest the zoom brings the camera to the craft. */
+const TRACK_CLOSEST_ABOVE_KM = 100
+/** 'track': zoom-out limit (× the default height above the craft) and change per wheel notch. */
+const TRACK_ZOOM_MAX = 6
+const TRACK_ZOOM_STEP = 1.12
 /** While following, the camera is kept at least this far above the surface. */
 const FOLLOW_MIN_ALTITUDE_KM = 30
 /**
@@ -177,6 +182,8 @@ export class GlobeView extends SceneView<PerspectiveCamera> {
   private readonly followLast = new Vector3()
   private followHasLast = false
   private stationIds: string[] = []
+  /** 'track' mode zoom, × the default (full-disk) camera height above the craft. */
+  private trackZoom = 1
   private readonly onMoonPhase: ((phase: number) => void) | undefined
 
   constructor(container: HTMLElement, options: GlobeViewOptions) {
@@ -189,6 +196,20 @@ export class GlobeView extends SceneView<PerspectiveCamera> {
     this.camera.lookAt(0, 0, 0)
     this.controls = this.createControls()
     this.unbindControls = this.bindControls(this.controls)
+
+    // OrbitControls input is off in 'track' mode; the wheel zooms along the line.
+    const onWheel = (e: WheelEvent): void => {
+      if (this.cameraMode !== 'track') return
+      e.preventDefault()
+      const notches = e.deltaY / (e.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? 100 : 3)
+      this.trackZoom = Math.min(
+        Math.max(this.trackZoom * TRACK_ZOOM_STEP ** notches, 0), // floor: placeTrackingCamera
+        TRACK_ZOOM_MAX,
+      )
+      if (this.placeTrackingCamera()) this.viewport.requestRender()
+    }
+    this.viewport.canvas.addEventListener('wheel', onWheel, { passive: false })
+    this.onDispose(() => this.viewport.canvas.removeEventListener('wheel', onWheel))
 
     this.earth = new Earth({
       dayTextureUrl: joinUrl(options.textureBaseUrl, 'day3600x1800.jpg'),
@@ -288,7 +309,8 @@ export class GlobeView extends SceneView<PerspectiveCamera> {
    *  - 'earth': orbit around Earth's centre (default)
    *  - 'focus': centred on spacecraft `key`, moving with it; rotate / zoom around it
    *  - 'track': locked above spacecraft `key`, looking straight down at Earth's
-   *    centre, far enough out that the full disk fits; its velocity is screen-up
+   *    centre, by default far enough out that the full disk fits; its velocity is
+   *    screen-up. Rotation is off; the wheel zooms (distance along the same line)
    * A null key means 'earth'.
    */
   setCameraMode(mode: CameraMode, key: string | null): void {
@@ -300,6 +322,7 @@ export class GlobeView extends SceneView<PerspectiveCamera> {
     this.cameraMode = m
     this.cameraKey = k
     this.followHasLast = false
+    this.trackZoom = 1
     controls.enabled = m !== 'track'
     controls.minDistance = m === 'focus' ? FOLLOW_MIN_DISTANCE_KM : CONTROL_SETTINGS.minDistance
     if (m === 'earth') {
@@ -332,7 +355,15 @@ export class GlobeView extends SceneView<PerspectiveCamera> {
     const halfV = ((cam.fov / 2) * Math.PI) / 180
     const half = Math.min(halfV, Math.atan(Math.tan(halfV) * cam.aspect))
     const r = _trackR.length()
-    const d = Math.max(EARTH_RADIUS_KM / Math.sin(half * TRACK_DISK_FILL), r + TRACK_MIN_ABOVE_KM)
+    const auto = Math.max(
+      EARTH_RADIUS_KM / Math.sin(half * TRACK_DISK_FILL),
+      r + TRACK_MIN_ABOVE_KM,
+    )
+    // Zoom scales the camera's height above the craft (even steps right down to it).
+    // Clamp the zoom itself, not just the height, so zooming back out responds at once.
+    const autoAbove = auto - r
+    this.trackZoom = Math.max(this.trackZoom, TRACK_CLOSEST_ABOVE_KM / autoAbove)
+    const d = r + autoAbove * this.trackZoom
     // Screen-up: the velocity's component across the line of sight.
     _trackUp.copy(_trackV).addScaledVector(_trackR, -_trackV.dot(_trackR) / (r * r))
     if (_trackUp.lengthSq() === 0) _trackUp.copy(upVector(this.cameraUp))

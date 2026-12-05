@@ -12,8 +12,9 @@ import OemPanel from './OemPanel.vue'
 import OrbitGlobe from './OrbitGlobe.vue'
 import CameraModeToggle from './CameraModeToggle.vue'
 import {
-  DEFAULT_LABEL_OPTIONS,
   LABEL_GROUPS,
+  loadLabelOptions,
+  saveLabelOptions,
   type LabelGroup,
   type LabelGroupOptions,
   type LabelOptions,
@@ -54,13 +55,15 @@ const GROUND_STATIONS: readonly GroundStation[] = [
 ]
 
 /**
- * Target spacecraft (telemetry HUD, orbit card, camera modes). Defaults to the
- * first OEM, and moves to it again if the target is removed.
+ * Target spacecraft (telemetry HUD, orbit card, camera modes); null = none.
+ * Defaults to the first OEM, and moves to it again if the target is removed,
+ * unless the user picked "None".
  */
 const targetKey = ref<string | null>(null)
+let noneChosen = false
 watch(library.oems, (list) => {
   if (targetKey.value !== null && list.some((o) => o.key === targetKey.value)) return
-  targetKey.value = list[0]?.key ?? null
+  targetKey.value = noneChosen ? null : (list[0]?.key ?? null)
 })
 const target = computed(
   () => library.satellites.value.find((s) => s.track.key === targetKey.value) ?? null,
@@ -70,17 +73,23 @@ const visibleTarget = computed(() =>
   target.value && !library.hidden.value.has(target.value.track.key) ? target.value : null,
 )
 function setTarget(key: string | null): void {
+  noneChosen = key === null
   targetKey.value = key
 }
 
 const cameraMode = ref<CameraMode>('earth')
+// Hiding (or clearing) the target returns the camera to Earth.
+watch(visibleTarget, (t) => {
+  if (!t) cameraMode.value = 'earth'
+})
 function setCameraMode(m: CameraMode): void {
   cameraMode.value = m
 }
 
-const labelOptions = shallowRef<LabelOptions>(DEFAULT_LABEL_OPTIONS)
+const labelOptions = shallowRef<LabelOptions>(loadLabelOptions())
 function setLabelOptions(group: LabelGroup, options: LabelGroupOptions): void {
   labelOptions.value = { ...labelOptions.value, [group]: options }
+  saveLabelOptions(labelOptions.value)
 }
 
 type Mode = 'globe' | 'ground'
@@ -152,7 +161,7 @@ const DEBUG_LEGEND = [
       />
       <CameraModeToggle
         v-if="mode === 'globe'"
-        :mode="visibleTarget ? cameraMode : 'earth'"
+        :mode="cameraMode"
         :disabled="!visibleTarget"
         class="mr-2"
         @change="setCameraMode"
@@ -189,7 +198,11 @@ const DEBUG_LEGEND = [
                   <tr>
                     <th />
                     <th>Show</th>
-                    <th title="3D: keep showing (greyed) while behind the Earth">Behind Earth</th>
+                    <th
+                      title="3D: keep showing labels, greyed out, while the Earth hides the object"
+                    >
+                      Occluded
+                    </th>
                   </tr>
                 </thead>
                 <tbody>

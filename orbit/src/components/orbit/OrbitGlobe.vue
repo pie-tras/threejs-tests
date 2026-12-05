@@ -20,7 +20,7 @@ import TargetReadout from './TargetReadout.vue'
  *
  * Labels (reticle + name) are host markup tagged `data-label`; the view places them
  * every render and hides any without a direct line of sight (behind the Earth),
- * or greys it out when its group is set to show behind the Earth.
+ * or greys it out when its group is set to show occluded labels.
  */
 const props = defineProps<{
   clock: SimClock
@@ -133,7 +133,7 @@ watch(
         :data-label-occluded="occludedAttr(labelOptions.bodies)"
         class="label"
       >
-        <span class="reticle cross sun-color" />
+        <span class="reticle box sun-color" />
         <span class="tag"><span class="text">Sun</span></span>
       </div>
       <div
@@ -232,21 +232,6 @@ watch(
   top: -12px;
   width: 24px;
   height: 24px;
-}
-/* Crosshair with a gap in the middle (the Sun disc stays visible). */
-.cross {
-  --c: currentColor;
-  left: -14px;
-  top: -14px;
-  width: 28px;
-  height: 28px;
-  background:
-    linear-gradient(var(--c), var(--c)) left center / 9px 1.5px,
-    linear-gradient(var(--c), var(--c)) right center / 9px 1.5px,
-    linear-gradient(var(--c), var(--c)) center top / 1.5px 9px,
-    linear-gradient(var(--c), var(--c)) center bottom / 1.5px 9px;
-  background-repeat: no-repeat;
-  filter: drop-shadow(0 0 1px #000);
 }
 .sun-color {
   color: #ffd54f;

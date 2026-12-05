@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { LabelGroup, LabelGroupOptions } from './label-options'
 
-/** One row of the label options table: show / show behind Earth. */
+/** One row of the label options table: show / show when occluded. */
 const props = defineProps<{
   group: LabelGroup
   title: string
@@ -32,7 +32,7 @@ function setOccluded(v: unknown): void {
       <v-checkbox-btn
         :model-value="options.occluded"
         :disabled="!options.show || !occludedAvailable"
-        :aria-label="`Show ${title} labels behind the Earth`"
+        :aria-label="`Show ${title} labels when occluded`"
         @update:model-value="setOccluded"
       />
     </td>

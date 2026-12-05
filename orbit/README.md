@@ -56,12 +56,12 @@ in an overlay; the scene positions each `[data-label]` element every render thro
 `LabelLayer`, so three.js code stays UI-agnostic. On the globe a label shows only
 while there is a direct line of sight from the camera (the segment to the object
 misses the Earth — `sphereOccluder`): corner-bracket reticles for spacecraft and the
-Moon, a crosshair for the Sun. Ground stations are plain data in `OrbitView.vue`
+Sun and Moon (name only, no icon). Ground stations are plain data in `OrbitView.vue`
 (`GROUND_STATIONS`: name, geodetic lat / lon); they turn with the globe and sit on
 the ground-track map.
 
 View options → Labels has, per group (spacecraft, Sun & Moon, ground stations), a
-**Show** toggle (both modes) and a **Behind Earth** toggle (3D): with it on, a label
+**Show** toggle (both modes) and an **Occluded** toggle (3D): with it on, a label
 stays visible while its object is hidden by the Earth, greyed and italic. The host
 opts in per element with `data-label-occluded="show"`; LabelLayer then marks the
 element `data-occluded` while blocked instead of hiding it.
@@ -80,10 +80,14 @@ periapsis, true anomaly, semi-major axis, period).
   zoom work around the craft (kept above the surface).
 - **Track satellite** — locked above the target looking straight down at Earth's
   centre, far enough out that the whole disk fits the view, with the craft's
-  velocity pointing up the screen. Camera input is off in this mode.
+  velocity pointing up the screen. Rotation is off; the mouse wheel zooms along the
+  same line (camera height above the craft, from 100 km out to 6× the default).
 
-A hidden target (eye button on the OEM) gets no HUD and the camera falls back to
-Focus Earth.
+Choose **None** in the target dropdown for no target. Clearing or hiding the target
+(eye button on the OEM) removes the HUD and returns the camera to Focus Earth.
+
+Label options are saved in `localStorage` under
+`orbit-tool.orbit-view.label-options.v1` (namespaced: COSMOS tools share an origin).
 
 ### Ground track
 
@@ -114,7 +118,6 @@ as shader uniforms and the curve as a 1024-entry LUT (linear, sqrt, log, asinh,
 histogram equalisation — a custom curve editor would just write the LUT).
 Statistics (per-channel histograms, min/max/mean/σ, percentiles) are computed once
 on the CPU when an image is loaded.
-
 
 ## Type safety
 
