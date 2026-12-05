@@ -354,6 +354,8 @@ def cmd_normal(args: argparse.Namespace) -> None:
     n = bake_normals(hk, radius, args.exaggerate)
     if args.flatten_mask:
         m = resample(luminance(to_unit_float(load_array(args.flatten_mask))), w, h)
+        if args.flatten_invert:
+            m = 1.0 - m
         flat = np.clip((m - args.mask_threshold) / max(1e-6, 1 - args.mask_threshold), 0, 1)[..., None]
         n = n * (1 - flat) + np.array([0, 0, 1], np.float32) * flat
         n /= np.linalg.norm(n, axis=-1, keepdims=True)
@@ -594,6 +596,7 @@ def main(argv: list[str] | None = None) -> None:
     n.add_argument("--exaggerate", type=float, default=1.0, help="multiply slopes (relief exaggeration)")
     n.add_argument("--blur", type=float, default=0.0, help="Gaussian sigma in output px before differentiating (hides 8-bit / JPEG steps)")
     n.add_argument("--flatten-mask", type=Path, help="image whose white areas get flat normals (e.g. the water mask)")
+    n.add_argument("--flatten-invert", action="store_true", help="the flatten mask is white on LAND (flatten its black areas)")
     n.add_argument("--mask-threshold", type=float, default=0.5)
     n.add_argument("--quality", type=int, default=95)
     n.add_argument("--preview", type=Path, help="also write the normal map as PNG here")

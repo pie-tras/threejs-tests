@@ -34,6 +34,30 @@ desktop, ASTC / ETC on mobile).
    and **UASTC HDR 4×4**. Don't switch to basisu's newer XUASTC / ASTC 6×6 modes: the
    transcoder bundled with three.js can't read them.
 
+## Sources folder
+
+Put the downloads in `orbit/texture-sources/`. It's gitignored, and it's outside
+`public/`, which Vite copies wholesale into every build: multi-GB TIFFs there would
+end up in the COSMOS plugin. The build script's defaults expect the NASA file names
+in this layout (override any path with an environment variable of the same name,
+e.g. `EARTH_DAY=... ./build-textures.sh earth`):
+
+```text
+texture-sources/
+  earth/high_detail/world.200406.3x21600x10800_geo.tif   day (Blue Marble NG)
+  earth/high_detail/BlackMarble_2016_3km_geo.tif         night
+  earth/high_detail/ocean_21600x10800.tif                water mask
+  earth/high_detail/gebco_08_rev_elev_21600x10800.tif    elevation (8-bit relief)
+  earth/cloud_combined_2048.jpg                          clouds
+  moon/high_detail/lroc_color_16bit_srgb_8k.tif          colour
+  moon/high_detail/ldem_64.tif                           heights (float km)
+  star/starmap_2020_8k.exr                               stars
+```
+
+Only the largest version of each source is needed: the script downsizes, including
+the 2k Moon tier, so there's no need to resize in GIMP or keep separate low-detail
+copies.
+
 ## Usage
 
 Edit the source paths at the top of `build-textures.sh`, then:
