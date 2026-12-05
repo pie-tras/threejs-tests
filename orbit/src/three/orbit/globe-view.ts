@@ -242,7 +242,6 @@ export class GlobeView extends SceneView<PerspectiveCamera> {
     this.hdr = new HdrPipeline(options.graphics)
     this.hdr.setSize(this.viewport.size.pixelWidth, this.viewport.size.pixelHeight)
     this.viewport.setRenderFunction(this.hdr.render)
-    ;(window as unknown as Record<string, unknown>)['__globe'] = this
     this.onDispose(this.viewport.onResize((s) => this.hdr.setSize(s.pixelWidth, s.pixelHeight)))
     this.onDispose(() => {
       this.viewport.setRenderFunction(null)
