@@ -1,14 +1,16 @@
 <script setup lang="ts">
-import { markRaw, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import { computed, markRaw, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { DEBUG_COLORS } from '../../three/orbit/debug-overlay'
 import { EphemerisCache, HttpEphemerisSource } from '../../three/orbit/ephemeris'
 import type { CameraUp, EphemerisStatus } from '../../three/orbit/globe-view'
+import type { GroundStation } from '../../three/orbit/labels'
 import { OemClient } from '../../three/orbit/oem-client'
 import { SimClock } from '../../three/orbit/sim-clock'
 import { ephemerisStatusText } from './ephemeris-status'
 import GroundTrack from './GroundTrack.vue'
 import OemPanel from './OemPanel.vue'
 import OrbitGlobe from './OrbitGlobe.vue'
+import TargetCard from './TargetCard.vue'
 import TimeControls from './TimeControls.vue'
 import { useOemLibrary } from './useOemLibrary'
 
@@ -29,6 +31,39 @@ const ephemeris = markRaw(new EphemerisCache(new HttpEphemerisSource(API_BASE)))
 const library = useOemLibrary(markRaw(new OemClient(API_BASE)))
 onMounted(() => void library.refresh())
 onBeforeUnmount(() => clock.dispose())
+
+/** Ground stations shown in both modes (view data; edit here). */
+const GROUND_STATIONS: readonly GroundStation[] = [
+  { name: 'Svalbard', lat: 78.23, lon: 15.39 },
+  { name: 'Fairbanks', lat: 64.86, lon: -147.85 },
+  { name: 'Wallops', lat: 37.94, lon: -75.46 },
+  { name: 'Hartebeesthoek', lat: -25.89, lon: 27.69 },
+  { name: 'Troll', lat: -72.01, lon: 2.53 },
+  { name: 'McMurdo', lat: -77.85, lon: 166.67 },
+]
+
+/**
+ * Target spacecraft (stats card, scene readout, follow camera). Defaults to the
+ * first OEM, and moves to it again if the target is removed.
+ */
+const targetKey = ref<string | null>(null)
+const follow = ref(false)
+watch(library.oems, (list) => {
+  if (targetKey.value !== null && list.some((o) => o.key === targetKey.value)) return
+  targetKey.value = list[0]?.key ?? null
+})
+/** Follow only a target that is drawn. */
+const followKey = computed(() =>
+  follow.value && targetKey.value !== null && !library.hidden.value.has(targetKey.value)
+    ? targetKey.value
+    : null,
+)
+function setTarget(key: string | null): void {
+  targetKey.value = key
+}
+function setFollow(v: boolean): void {
+  follow.value = v
+}
 
 type Mode = 'globe' | 'ground'
 const MODES: { title: string; value: Mode; props: { prependIcon: string } }[] = [
@@ -133,7 +168,10 @@ const DEBUG_LEGEND = [
             v-if="mode === 'globe'"
             :clock="clock"
             :ephemeris="ephemeris"
-            :satellites="library.satellites.value"
+            :satellites="library.visibleSatellites.value"
+            :stations="GROUND_STATIONS"
+            :target-key="targetKey"
+            :follow-key="followKey"
             :camera-up="cameraUp"
             :debug="debug"
             :stats="stats"
@@ -143,7 +181,9 @@ const DEBUG_LEGEND = [
             v-else
             :clock="clock"
             :ephemeris="ephemeris"
-            :satellites="library.satellites.value"
+            :satellites="library.visibleSatellites.value"
+            :stations="GROUND_STATIONS"
+            :target-key="targetKey"
             :stats="stats"
             @ephemeris-status="setEphemerisStatus"
           />
@@ -169,7 +209,23 @@ const DEBUG_LEGEND = [
 
       <aside class="panel" :class="{ open: panelOpen }">
         <div class="panel-content">
-          <OemPanel :library="library" :clock="clock" />
+          <TargetCard
+            :library="library"
+            :clock="clock"
+            :ephemeris="ephemeris"
+            :target-key="targetKey"
+            :follow="follow"
+            :follow-available="mode === 'globe'"
+            class="mb-2"
+            @set-target="setTarget"
+            @set-follow="setFollow"
+          />
+          <OemPanel
+            :library="library"
+            :clock="clock"
+            :target-key="targetKey"
+            @set-target="setTarget"
+          />
         </div>
       </aside>
     </div>

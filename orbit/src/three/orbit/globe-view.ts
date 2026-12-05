@@ -10,6 +10,9 @@ import { Moon } from './moon'
 import { Satellite } from './satellite'
 import { Sun } from './sun'
 import { SceneView, type SceneViewOptions } from '../core/scene-view'
+import { sphereOccluder } from '../core/label-layer'
+import { geodeticToEcef, moonPhase } from './geo'
+import { LABEL_IDS, type GroundStation } from './labels'
 import { EARTH_RADIUS_KM, ECLIPTIC_POLE, J2000_POLE } from './frames'
 
 /**
@@ -69,6 +72,8 @@ export interface GlobeViewOptions extends SceneViewOptions {
   timeSource?: TimeSource | undefined
   /** Which pole is "up" on screen. View-only; the world frame stays EME2000. Default 'ecliptic'. */
   cameraUp?: CameraUp | undefined
+  /** Lunar phase (0 new … 0.5 full … 1), whenever the ephemeris is applied. */
+  onMoonPhase?: ((phase: number) => void) | undefined
 }
 
 /**
@@ -108,6 +113,21 @@ interface SatelliteEntry {
 /** Path and osculating orbit are rebuilt at most this often (sim time); the marker every frame. */
 const SAT_GEOMETRY_REFRESH_MS = 1000
 
+/** Camera distance from the spacecraft when following starts (if farther). */
+const FOLLOW_DISTANCE_KM = 2500
+/** Closest zoom while following (the craft is a point; closer shows nothing new). */
+const FOLLOW_MIN_DISTANCE_KM = 50
+/** On unfollow the camera backs out to at least this distance (whole globe in view). */
+const UNFOLLOW_DISTANCE_KM = EARTH_RADIUS_KM * 3.5
+/** While following, the camera is kept at least this far above the surface. */
+const FOLLOW_MIN_ALTITUDE_KM = 30
+/**
+ * The Sun label sits along the camera→Sun direction this far from the camera:
+ * beyond everything else (so occlusion by Earth is tested on the real line of
+ * sight) and inside the far plane (so it projects).
+ */
+const SUN_LABEL_DISTANCE_KM = 1_000_000
+
 /**
  * 3D globe scene: Earth, Moon, Sun and OEM spacecraft over time. Give it a sized
  * container element; call `dispose()` when done (see SceneView).
@@ -142,6 +162,12 @@ export class GlobeView extends SceneView<PerspectiveCamera> {
   private cameraUp: CameraUp
   private trajectoryPending = false
   private trajectoryFailedAt = -Infinity
+  /** Followed satellite (OEM key) and where it was last placed (camera moves by the delta). */
+  private followKey: string | null = null
+  private readonly followLast = new Vector3()
+  private followHasLast = false
+  private stationIds: string[] = []
+  private readonly onMoonPhase: ((phase: number) => void) | undefined
 
   constructor(container: HTMLElement, options: GlobeViewOptions) {
     super(container, new PerspectiveCamera(45, 1, CAMERA_NEAR_KM, CAMERA_FAR_KM), options)
@@ -177,7 +203,23 @@ export class GlobeView extends SceneView<PerspectiveCamera> {
     this.earth.object.add(this.debugOverlay.body) // follows Earth's live orientation
     this.debugOverlay.setVisible(options.debug ?? false)
 
+    // Labels show only with a direct line of sight (a hair inside the globe, so
+    // stations on the surface facing the camera stay visible).
+    this.labels.occluder = sphereOccluder(EARTH_RADIUS_KM * 0.998)
+    this.labels.setPosition(LABEL_IDS.sun, () => {
+      if (!this.sun.object.visible) return null
+      this.camera.getWorldPosition(_labelCam)
+      _labelSun.subVectors(this.sun.positionKm, _labelCam)
+      const d = _labelSun.length()
+      if (d === 0) return null
+      return _labelSun.multiplyScalar(SUN_LABEL_DISTANCE_KM / d).add(_labelCam)
+    })
+    this.labels.setPosition(LABEL_IDS.moon, () =>
+      this.moon.object.visible ? this.moon.object.position : null,
+    )
+
     this.ephemeris = options.ephemeris
+    this.onMoonPhase = options.onMoonPhase
     this.follower = options.ephemeris
       ? new EphemerisFollower(
           options.ephemeris,
@@ -206,9 +248,88 @@ export class GlobeView extends SceneView<PerspectiveCamera> {
       this.viewport.onFrame(() => {
         const t = this.timeSource?.now()
         if (t !== undefined && t !== this.timeMs) this.setTime(t)
-        return false // setTime requests a render itself when something changed
+        return this.keepCameraAboveSurface()
       }),
     )
+  }
+
+  /**
+   * Show a label at each ground station (on the drawn globe, turning with Earth).
+   * Ids are LABEL_IDS.station(name); stations no longer listed are unanchored.
+   */
+  setGroundStations(stations: readonly GroundStation[]): void {
+    for (const id of this.stationIds) this.labels.setPosition(id, null)
+    this.stationIds = stations.map((s) => {
+      const id = LABEL_IDS.station(s.name)
+      // Direction of the geodetic point, on the sphere as drawn (its radius).
+      const local = geodeticToEcef(s.lon, s.lat, s.heightKm ?? 0, new Vector3())
+      local.setLength(EARTH_RADIUS_KM + (s.heightKm ?? 0))
+      const world = new Vector3()
+      this.labels.setPosition(id, () => this.earth.object.localToWorld(world.copy(local)))
+      return id
+    })
+    this.viewport.requestRender()
+  }
+  /**
+   * Keep the camera centred on a spacecraft (OEM key), moving with it; null returns
+   * the camera's focus to Earth's centre. Rotate / zoom still work around the craft.
+   */
+  setFollowTarget(key: string | null): void {
+    if (key === this.followKey) return
+    this.followKey = key
+    this.followHasLast = false
+    const controls = this.controls
+    if (key === null) {
+      controls.target.set(0, 0, 0)
+      controls.minDistance = CONTROL_SETTINGS.minDistance
+      // Back out to a whole-globe view along the current direction.
+      if (this.camera.position.length() < UNFOLLOW_DISTANCE_KM) {
+        this.camera.position.setLength(UNFOLLOW_DISTANCE_KM)
+      }
+      controls.update()
+    } else {
+      controls.minDistance = FOLLOW_MIN_DISTANCE_KM
+      const entry = this.satellites.get(key)
+      const pos = entry?.view.markerPosition
+      if (pos) this.jumpToFollowed(pos)
+    }
+    this.viewport.requestRender()
+  }
+
+  /** Re-centre on the followed craft at `pos`, closing in to FOLLOW_DISTANCE_KM. */
+  private jumpToFollowed(pos: Readonly<Vector3>): void {
+    const controls = this.controls
+    _offset.subVectors(this.camera.position, controls.target)
+    if (_offset.lengthSq() === 0) _offset.copy(pos)
+    if (_offset.length() > FOLLOW_DISTANCE_KM) _offset.setLength(FOLLOW_DISTANCE_KM)
+    controls.target.copy(pos)
+    this.camera.position.copy(pos).add(_offset)
+    this.followLast.copy(pos)
+    this.followHasLast = true
+    this.keepCameraAboveSurface()
+    controls.update()
+  }
+
+  /** Move camera + focus with the followed craft (same offset: rotation is kept). */
+  private trackFollowed(key: string, pos: Readonly<Vector3>): void {
+    if (key !== this.followKey) return
+    if (!this.followHasLast) {
+      this.jumpToFollowed(pos)
+      return
+    }
+    _offset.subVectors(pos, this.followLast)
+    this.controls.target.add(_offset)
+    this.camera.position.add(_offset)
+    this.followLast.copy(pos)
+  }
+
+  /** While following, rotating about a low craft could put the camera underground. */
+  private keepCameraAboveSurface(): boolean {
+    if (this.followKey === null) return false
+    const min = EARTH_RADIUS_KM + FOLLOW_MIN_ALTITUDE_KM
+    if (this.camera.position.length() >= min) return false
+    this.camera.position.setLength(min)
+    return true
   }
 
   /**
@@ -239,6 +360,8 @@ export class GlobeView extends SceneView<PerspectiveCamera> {
       if (spec?.track !== entry.track || entry.view.color !== String(spec.color)) {
         entry.view.dispose()
         this.satellites.delete(key)
+        this.labels.setPosition(LABEL_IDS.satellite(key), null)
+        if (key === this.followKey) this.followHasLast = false
       }
     }
     for (const [key, spec] of wanted) {
@@ -252,6 +375,7 @@ export class GlobeView extends SceneView<PerspectiveCamera> {
         pathAt: NaN,
         orbitAt: NaN,
       })
+      this.labels.setPosition(LABEL_IDS.satellite(key), () => view.markerPosition)
     }
     this.updateSatellites()
     this.viewport.requestRender()
@@ -285,6 +409,7 @@ export class GlobeView extends SceneView<PerspectiveCamera> {
     this.debugOverlay.setSunPosition(s.sunPositionKm)
     this.moon.setPosition(s.moonPositionKm)
     this.moon.setOrientation(s.moonOrientation)
+    this.onMoonPhase?.(moonPhase(s.sunPositionKm, s.moonPositionKm, ECLIPTIC_POLE))
     this.updateDebugPaths()
     this.viewport.requestRender()
   }
@@ -313,6 +438,8 @@ export class GlobeView extends SceneView<PerspectiveCamera> {
       } else {
         view.hide() // unbound orbit: nothing sensible to extrapolate
       }
+      const marker = view.markerPosition
+      if (marker) this.trackFollowed(track.key, marker)
 
       if (!(Math.abs(tRef - entry.orbitAt) < SAT_GEOMETRY_REFRESH_MS)) {
         view.setOrbitFromState(_satPos, _satVel)
@@ -398,6 +525,7 @@ export class GlobeView extends SceneView<PerspectiveCamera> {
   private createControls(): OrbitControls {
     const controls = new OrbitControls(this.camera, this.viewport.canvas)
     Object.assign(controls, CONTROL_SETTINGS)
+    if (this.followKey !== null) controls.minDistance = FOLLOW_MIN_DISTANCE_KM
     return controls
   }
 }
@@ -405,6 +533,9 @@ export class GlobeView extends SceneView<PerspectiveCamera> {
 const _satPos = new Vector3()
 const _satVel = new Vector3()
 const _estPos = new Vector3()
+const _offset = new Vector3()
+const _labelCam = new Vector3()
+const _labelSun = new Vector3()
 
 /** Half the orbital period at `t` (capped), or a default when unknown. */
 function pathHalfSpanMs(track: SatelliteTrack, t: number): number {

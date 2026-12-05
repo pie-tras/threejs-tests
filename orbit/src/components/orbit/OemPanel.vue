@@ -5,7 +5,12 @@ import type { SimClock } from '../../three/orbit/sim-clock'
 import OemListItem from './OemListItem.vue'
 import { satColor, type OemLibrary } from './useOemLibrary'
 
-const props = defineProps<{ library: OemLibrary; clock: SimClock }>()
+const props = defineProps<{ library: OemLibrary; clock: SimClock; targetKey: string | null }>()
+const emit = defineEmits<{ 'set-target': [key: string] }>()
+
+function setTarget(key: string): void {
+  emit('set-target', key)
+}
 
 const file = ref<File | null>(null)
 const key = ref('')
@@ -68,6 +73,7 @@ async function upload(): Promise<void> {
         <div>Solid line / dot: OEM data</div>
         <div>Dashed line / pale dot: two-body estimate (no drag or perturbations)</div>
         <div>Ground track: one orbit back (faint) to one ahead, brightest at the spacecraft</div>
+        <div>Click an OEM to make it the target; the eye hides it from both views</div>
       </div>
     </v-card-text>
 
@@ -78,7 +84,11 @@ async function upload(): Promise<void> {
         :summary="o"
         :color="satColor(i)"
         :clock="clock"
+        :hidden="library.hidden.value.has(o.key)"
+        :target="o.key === targetKey"
         @remove="library.remove"
+        @set-hidden="library.setHidden"
+        @set-target="setTarget"
       />
     </v-list>
   </v-card>

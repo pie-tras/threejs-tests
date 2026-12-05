@@ -1,57 +1,71 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, useTemplateRef, watch } from 'vue'
 import type { EphemerisCache } from '../../three/orbit/ephemeris'
-import type { EphemerisStatus, TimeSource } from '../../three/orbit/ephemeris-follower'
+import type { EphemerisStatus } from '../../three/orbit/ephemeris-follower'
 import type { LonLat } from '../../three/orbit/geo'
 import type { SatelliteSpec } from '../../three/orbit/globe-view'
-import { GROUND_LABELS, GroundTrackView } from '../../three/orbit/ground-track-view'
+import { GroundTrackView } from '../../three/orbit/ground-track-view'
+import {
+  GRATICULE_LATS,
+  GRATICULE_LONS,
+  LABEL_IDS,
+  type GroundStation,
+} from '../../three/orbit/labels'
+import type { SimClock } from '../../three/orbit/sim-clock'
 import { useSceneView } from '../../three/vue/useSceneView'
+import { moonIcon, moonOctant } from './moon-icons'
+import { formatLat, formatLon } from './target-format'
+import TargetReadout from './TargetReadout.vue'
 
 /**
  * 2D ground track: day map + night overlay with each spacecraft's sub-satellite
- * track, and labelled sub-solar / sub-lunar points.
+ * track, labelled sub-solar / sub-lunar points, ground stations, and graticule
+ * labels pinned to the visible edges.
  *
  * Labels are ordinary Vuetify markup in an overlay layer, tagged `data-label`; the
  * scene positions them every render (LabelLayer), so pan / zoom never re-renders
  * this component.
  */
 const props = defineProps<{
-  clock: TimeSource
+  clock: SimClock
   ephemeris: EphemerisCache
   satellites: readonly SatelliteSpec[]
+  stations: readonly GroundStation[]
+  targetKey: string | null
   stats: boolean
 }>()
 const emit = defineEmits<{ 'ephemeris-status': [status: EphemerisStatus] }>()
 
 const hover = ref<LonLat | null>(null)
-/** Index into MOON_ICONS (phase octant); changes about every 3.7 days. */
-const moonOctant = ref(0)
-
-const MOON_ICONS = [
-  { icon: 'mdi-moon-new', name: 'New' },
-  { icon: 'mdi-moon-waxing-crescent', name: 'Waxing crescent' },
-  { icon: 'mdi-moon-first-quarter', name: 'First quarter' },
-  { icon: 'mdi-moon-waxing-gibbous', name: 'Waxing gibbous' },
-  { icon: 'mdi-moon-full', name: 'Full' },
-  { icon: 'mdi-moon-waning-gibbous', name: 'Waning gibbous' },
-  { icon: 'mdi-moon-last-quarter', name: 'Last quarter' },
-  { icon: 'mdi-moon-waning-crescent', name: 'Waning crescent' },
-] as const
-const moon = computed(() => MOON_ICONS[moonOctant.value % MOON_ICONS.length] ?? MOON_ICONS[0])
+const octant = ref(0)
+const moon = computed(() => moonIcon(octant.value))
 
 const satLabels = computed(() =>
   props.satellites.map((s) => ({
-    id: GROUND_LABELS.satellite(s.track.key),
+    id: LABEL_IDS.satellite(s.track.key),
+    key: s.track.key,
+    track: s.track,
     name: s.track.summary.objectName ?? s.track.key,
     color: String(s.color),
   })),
 )
+const stationLabels = computed(() =>
+  props.stations.map((s) => ({ id: LABEL_IDS.station(s.name), name: s.name })),
+)
+const latLabels = GRATICULE_LATS.map((d) => ({
+  id: LABEL_IDS.lat(d),
+  text: d === 0 ? '0°' : formatLat(d).replace('.00', ''),
+}))
+const lonLabels = GRATICULE_LONS.map((d) => ({
+  id: LABEL_IDS.lon(d),
+  text: d === 0 ? '0°' : formatLon(d).replace('.00', ''),
+}))
 
 function onHover(p: LonLat | null): void {
   hover.value = p
 }
 function onMoonPhase(phase: number): void {
-  moonOctant.value = Math.round(phase * 8) % 8
+  octant.value = moonOctant(phase)
 }
 function onEphemerisStatus(s: EphemerisStatus): void {
   emit('ephemeris-status', s)
@@ -73,6 +87,7 @@ const view = useSceneView(
     }),
   (v) => {
     v.setSatellites(props.satellites)
+    v.setGroundStations(props.stations)
     v.setTime(props.clock.now())
   },
 )
@@ -91,14 +106,19 @@ watch(
   },
 )
 watch(
+  () => props.stations,
+  (s) => {
+    view.value?.setGroundStations(s)
+    void nextTick(bindLabels)
+  },
+)
+watch(
   () => props.stats,
   (s) => view.value?.setStats(s),
 )
 
 function formatLonLat(p: LonLat): string {
-  const lat = `${Math.abs(p.lat).toFixed(2)}° ${p.lat >= 0 ? 'N' : 'S'}`
-  const lon = `${Math.abs(p.lon).toFixed(2)}° ${p.lon >= 0 ? 'E' : 'W'}`
-  return `${lat}  ${lon}`
+  return `${formatLat(p.lat)}  ${formatLon(p.lon)}`
 }
 
 defineExpose({ fit: (): void => view.value?.fit() })
@@ -109,24 +129,40 @@ defineExpose({ fit: (): void => view.value?.fit() })
     <div ref="container" class="scene-view" />
 
     <div ref="labelLayer" class="labels">
-      <div :data-label="GROUND_LABELS.sun" class="label body" title="Sub-solar point">
+      <div :data-label="LABEL_IDS.sun" class="label body" title="Sub-solar point">
         <v-icon icon="mdi-white-balance-sunny" color="amber-lighten-1" size="22" />
         <span class="text">Sun</span>
       </div>
       <div
-        :data-label="GROUND_LABELS.moon"
+        :data-label="LABEL_IDS.moon"
         class="label body"
         :title="`Sub-lunar point · ${moon.name}`"
       >
         <v-icon :icon="moon.icon" color="blue-grey-lighten-4" size="20" />
         <span class="text">Moon</span>
       </div>
+      <div v-for="g in latLabels" :key="g.id" :data-label="g.id" class="label grid lat">
+        {{ g.text }}
+      </div>
+      <div v-for="g in lonLabels" :key="g.id" :data-label="g.id" class="label grid lon">
+        {{ g.text }}
+      </div>
+      <div v-for="s in stationLabels" :key="s.id" :data-label="s.id" class="label station">
+        <v-icon icon="mdi-radio-tower" color="light-green-accent-2" size="14" />
+        <span class="text">{{ s.name }}</span>
+      </div>
       <div v-for="s in satLabels" :key="s.id" :data-label="s.id" class="label sat">
         <span class="text" :style="{ color: s.color }">{{ s.name }}</span>
+        <TargetReadout
+          v-if="s.key === targetKey"
+          :clock="clock"
+          :ephemeris="ephemeris"
+          :track="s.track"
+        />
       </div>
     </div>
 
-    <v-chip v-if="hover" class="readout" size="small" variant="flat" color="surface">
+    <v-chip v-if="hover" class="hover-readout" size="small" variant="flat" color="surface">
       {{ formatLonLat(hover) }}
     </v-chip>
   </div>
@@ -160,6 +196,27 @@ defineExpose({ fit: (): void => view.value?.fit() })
   /* Name just right of the marker dot. */
   margin: -9px 0 0 8px;
 }
+.station {
+  /* Tower icon centred on the site. */
+  margin: -7px 0 0 -7px;
+}
+.station .text {
+  color: #ccff90;
+  font-size: 11px;
+}
+/* Graticule labels: the view pins them to the visible left / top edges. */
+.grid {
+  font-size: 10px;
+  color: rgba(236, 239, 241, 0.75);
+  text-shadow: 0 0 2px #000;
+}
+.lat {
+  margin: -7px 0 0 4px;
+}
+.lon {
+  margin: 3px 0 0 0;
+  translate: -50% 0;
+}
 .text {
   margin-left: 3px;
   font-size: 12px;
@@ -171,7 +228,7 @@ defineExpose({ fit: (): void => view.value?.fit() })
 .body .text {
   color: #eceff1;
 }
-.readout {
+.hover-readout {
   position: absolute;
   right: 8px;
   bottom: 8px;
