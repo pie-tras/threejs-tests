@@ -70,3 +70,14 @@ export class OemClient {
     return body as T
   }
 }
+
+/** Keys are URL path segments; mirror the API's rule. */
+export function sanitizeOemKey(name: string): string {
+  return (
+    name
+      .replace(/\.[^.]*$/, '') // drop extension
+      .replace(/[^A-Za-z0-9._-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 64) || 'oem'
+  )
+}
