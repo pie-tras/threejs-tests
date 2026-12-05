@@ -79,7 +79,7 @@ const view = useSceneView(
   container,
   (el) =>
     new GroundTrackView(el, {
-      textureBaseUrl: `${import.meta.env.BASE_URL}textures/`,
+      assetBaseUrl: import.meta.env.BASE_URL,
       ephemeris: props.ephemeris,
       onEphemerisStatus,
       onHover,

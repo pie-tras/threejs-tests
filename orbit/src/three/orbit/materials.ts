@@ -1,23 +1,3 @@
-import { SRGBColorSpace, TextureLoader, type Texture } from 'three'
-
-const loader = new TextureLoader()
-
-export interface ColorTextureOptions {
-  /** Max anisotropic filtering; pass `renderer.capabilities.getMaxAnisotropy()`. */
-  anisotropy?: number | undefined
-}
-
-/** Load an sRGB colour texture (albedo / day / night maps). */
-export async function loadColorTexture(
-  url: string,
-  { anisotropy = 1 }: ColorTextureOptions = {},
-): Promise<Texture> {
-  const texture = await loader.loadAsync(url)
-  texture.colorSpace = SRGBColorSpace
-  texture.anisotropy = anisotropy
-  return texture
-}
-
 /**
  * Day / night compositing shared by the globe and the ground-track map, so both
  * draw the same terminator.

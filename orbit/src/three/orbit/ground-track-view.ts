@@ -24,7 +24,8 @@ import { EphemerisFollower, type EphemerisStatus, type TimeSource } from './ephe
 import { ECLIPTIC_POLE } from './frames'
 import { EarthFixedFrame, ecefToLonLat, moonPhase, subPoint, type LonLat } from './geo'
 import type { SatelliteSpec } from './globe-view'
-import { DAY_NIGHT_GLSL, loadColorTexture } from './materials'
+import { DAY_NIGHT_GLSL } from './materials'
+import { COLOR, joinUrl, Ktx2TextureLoader } from '../core/ktx2'
 import { propagateKepler } from './orbit-math'
 import { discTexture } from './satellite'
 import type { SatelliteTrack } from './satellite-track'
@@ -78,7 +79,11 @@ const MAX_ZOOM_FACTOR = 24
 
 export interface GroundTrackViewOptions extends SceneViewOptions {
   /** Base URL for texture assets, e.g. `${import.meta.env.BASE_URL}textures/`. */
-  textureBaseUrl: string
+  /**
+   * Base URL of the static assets (`textures/*.ktx2`, `basis/` transcoder), e.g.
+   * `import.meta.env.BASE_URL`, or `__BASE_URL__ + '/'` in a COSMOS tool.
+   */
+  assetBaseUrl: string
   /** Ephemeris data (Earth orientation, Sun); without it nothing is placed. */
   ephemeris?: EphemerisCache | undefined
   onEphemerisStatus?: ((status: EphemerisStatus) => void) | undefined
@@ -130,8 +135,10 @@ const MAP_FRAGMENT = /* glsl */ `
     float lat = (vUv.y - 0.5) * PI;
     vec3 n = vec3(cos(lat) * cos(lon), cos(lat) * sin(lon), sin(lat));
     float day = mix(1.0, daylight(dot(n, uSunDir)), uHasSun);
-    vec3 dayColor = texture2D(uDay, vUv).rgb;
-    vec3 lights = texture2D(uNight, vUv).rgb;
+    // KTX2 maps are stored top row first: flip v (see core/ktx2.ts).
+    vec2 uv = vec2(vUv.x, 1.0 - vUv.y);
+    vec3 dayColor = texture2D(uDay, uv).rgb;
+    vec3 lights = texture2D(uNight, uv).rgb;
     gl_FragColor = vec4(mix(nightSide(dayColor, lights), dayColor, day), 1.0);
     #include <colorspace_fragment>
   }
@@ -180,6 +187,7 @@ export class GroundTrackView extends SceneView<OrthographicCamera> {
   private fitZoom = 1
   private autoFit = true
   private stationIds: string[] = []
+  private readonly ktx2: Ktx2TextureLoader
 
   constructor(container: HTMLElement, options: GroundTrackViewOptions) {
     super(container, new OrthographicCamera(-1, 1, 1, -1, 0.1, 1000), {
@@ -207,8 +215,14 @@ export class GroundTrackView extends SceneView<OrthographicCamera> {
     )
     map.name = 'map'
     this.scene.add(map)
-    this.loadTexture(options.textureBaseUrl, 'day3600x1800.jpg', 'uDay')
-    this.loadTexture(options.textureBaseUrl, 'night3600x1800.jpg', 'uNight')
+    this.ktx2 = new Ktx2TextureLoader(
+      this.viewport.renderer,
+      joinUrl(options.assetBaseUrl, 'basis/'),
+    )
+    this.onDispose(() => this.ktx2.dispose())
+    const textures = joinUrl(options.assetBaseUrl, 'textures/')
+    this.loadTexture(joinUrl(textures, 'earth-day.ktx2'), 'uDay')
+    this.loadTexture(joinUrl(textures, 'earth-night.ktx2'), 'uNight')
     this.onDispose(() => {
       this.uniforms.uDay.value?.dispose()
       this.uniforms.uNight.value?.dispose()
@@ -508,9 +522,9 @@ export class GroundTrackView extends SceneView<OrthographicCamera> {
     this.camera.position.y += dy
   }
 
-  private loadTexture(base: string, file: string, uniform: 'uDay' | 'uNight'): void {
-    const url = base.endsWith('/') ? base + file : `${base}/${file}`
-    loadColorTexture(url).then(
+  private loadTexture(url: string, uniform: 'uDay' | 'uNight'): void {
+    const anisotropy = this.viewport.renderer.capabilities.getMaxAnisotropy()
+    this.ktx2.load(url, { colorSpace: COLOR, anisotropy }).then(
       (texture) => {
         if (this.disposed) {
           texture.dispose()
@@ -519,7 +533,7 @@ export class GroundTrackView extends SceneView<OrthographicCamera> {
         this.uniforms[uniform].value = texture
         this.requestRender()
       },
-      (err: unknown) => console.error(`[GroundTrackView] failed to load ${file}`, err),
+      (err: unknown) => console.error(`[GroundTrackView] failed to load ${url}`, err),
     )
   }
 

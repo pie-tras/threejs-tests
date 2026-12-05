@@ -15,9 +15,14 @@ src/three/              framework-agnostic three.js code
     stats-overlay.ts    three.js Stats + renderer.info in the view's corners
     label-layer.ts      HTML labels at world points (host markup, scene placement,
                         optional line-of-sight occluder)
+    hdr-pipeline.ts     HDR rendering: float target, bloom, exposure + tone curve,
+                        overlay pass after tone mapping (render layers)
+    ktx2.ts             shared KTX2 (Basis Universal) texture loader
     util.ts             disposal, reusable line buffers
   orbit/
-    globe-view.ts       GlobeView: Earth, Moon, Sun, OEM spacecraft in 3D (EME2000)
+    globe-view.ts       GlobeView: Earth, Moon, Sun, stars, OEM spacecraft in 3D (EME2000)
+    starfield.ts        star cube map background (HDR, EME2000)
+    auto-exposure.ts    analytic exposure meter + eye-like adaptation
     ground-track-view.ts GroundTrackView: day map + night overlay, sub-satellite tracks
     ephemeris*.ts       ephemeris API client, chunk cache, per-view follower
     geo.ts              EME2000 → Earth-fixed near an epoch, ECEF ↔ geodetic (WGS84)
@@ -48,6 +53,84 @@ resources, stops drawing while hidden, and resizes correctly when shown again.
 The two orbit modes read the same `SimClock` and share the `EphemerisCache` and the
 `SatelliteTrack`s (created per OEM by `useOemLibrary`), so switching mode refetches
 nothing.
+
+### HDR rendering (3D globe)
+
+The globe is rendered with real brightness ratios and then exposed like a camera
+(`core/hdr-pipeline.ts`, hooked in through `Viewport.setRenderFunction`):
+
+1. The scene (Earth, Moon, Sun, stars) is drawn into a half-float target (4× MSAA).
+   Values are linear radiance with a sunlit white surface at about 1; the Sun's
+   disc is 300.
+2. Bloom (`UnrealBloomPass`): whatever exceeds a display-brightness threshold glows.
+   The threshold is divided by the exposure, so the same on-screen brightness
+   blooms at any exposure.
+3. Exposure (2^EV), then a tone curve, into a second half-float target. The curve
+   defaults to Khronos PBR Neutral, which keeps the NASA imagery's colours; AgX and
+   ACES are selectable.
+4. Overlays are drawn after tone mapping, so their colours match the panel legend
+   whatever the exposure. That covers orbit lines, markers and debug axes:
+   `LAYER.OVERLAY` objects. They still hide behind Earth and the Moon: those are
+   also on `LAYER.OCCLUDER` and redrawn depth-only first.
+5. Output to the screen with sRGB encoding.
+
+**Auto-exposure** (`auto-exposure.ts`): each frame, a 24 × 14 grid of view rays
+is cast on the CPU against the Earth and Moon spheres. Each hit is given a rough
+radiance: the sunlit day albedo × cos(Sun angle), a faint value for the night side,
+or the Moon's albedo. An unhidden Sun in frame counts for a little more. From the
+mean, the exposure opens up from 0 EV (sunlit Earth fills the view) to +3 EV (deep
+space), at half the metered difference so a lit crescent doesn't blow out. It eases
+there (0.5 s brightening, 0.25 s darkening) and the render loop idles once it has
+settled. No GPU readback is needed. With lit ground in view the stars fall below
+black; on the night side and in deep space they come out.
+
+**View options → Rendering (3D)** has auto-exposure (on by default), exposure
+(−4…+4 EV; compensation on top of auto-exposure while it's on; click the value
+to reset), bloom strength (0 = off), the atmosphere and the tone curve. They're saved in `localStorage` under
+`orbit-tool.orbit-view.graphics.v1`.
+
+**Earth surface** (`earth.ts`), in the same radiance units:
+
+- **Land:** the day map × the cosine of the Sun's angle to the terrain normal × the
+  sunlight that gets through the atmosphere. Terrain normals come from
+  `earth-normal.ktx2`, with relief exaggerated 3× (`EarthLook.relief`); their
+  east / north frame is rebuilt from the sphere.
+- **Ocean** (from `earth-water.ktx2`): adds Sun glint with a GGX microfacet model.
+  Roughness is 0.42, close to measured (Cox–Munk) wave slopes in moderate wind: a
+  broad, soft glint rather than a mirror spot. Fresnel uses water's F0 of
+  0.02, so it brightens toward the limb at sunrise / sunset.
+- **No NaN / Inf in the HDR buffer.** Dot products are clamped before `pow`, NaN /
+  Inf pixels are zeroed, and the output is then clamped, in that order: `min(NaN, x)`
+  may return `x`. One bad pixel otherwise smears through the bloom blur into a
+  flickering black block, or a Sun-like spot.
+- **Night:** city lights fade in through civil twilight.
+
+**Atmosphere** (`atmosphere.ts`): single scattering, ray-marched per pixel.
+
+- Rayleigh and Mie scattering plus ozone absorption, with standard Earth
+  coefficients (scale heights 8 km and 1.2 km, Mie g 0.8). The top is at 100 km.
+- One GLSL model is used in two places:
+  - The Earth shader reddens and dims the sunlight reaching the ground, then applies
+    haze along the view ray (surface × transmittance + inscattered light).
+  - A shell mesh adds the sky glow for view rays that miss the planet. It draws its
+    inside faces, so it works with the camera inside the atmosphere too.
+- **Transmittance lookup texture.** How much sunlight reaches each point, and how
+  reddened it is, is precomputed once into a 256×64 half-float texture (Bruneton's
+  (r, μ) parameterisation, 64 samples per texel). Each view sample then costs one
+  texture read instead of a march toward the Sun. The edge of the planet's shadow
+  is softened over the Sun's angular size.
+- **Samples per pixel:** 16 along limb / sky rays, 12 over the surface. Rays
+  entirely in the night take a 4-sample transmittance-only path.
+- **Cost:** about 40% less than the first version, measured in software rendering
+  (where shader cost dominates).
+- The blue band and orange sunsets are prominent from low orbit. From a
+  whole-Earth view the glow is physically thin (about a pixel), as in DSCOVR
+  photos.
+
+Stars come from NASA's Deep Star Maps 2020 as an HDR cube map in the EME2000 frame,
+sampled with the view direction, so constellations sit where they are in the sky.
+They're scaled to vanish next to the sunlit Earth at 0 EV and show at the +2…+3 EV
+that auto-exposure uses away from it.
 
 ### Labels, ground stations, target
 
@@ -156,6 +239,24 @@ proxies `/api` to it.
 cd ../anise-util && cargo run --release -- serve   # http://127.0.0.1:8787
 cargo run --release -- check                       # optional: verify frame conventions
 ```
+
+### Textures
+
+Globe, Moon and star textures are KTX2 files in `public/textures/`, generated from
+NASA sources with the scripts in [`tools/textures/`](tools/textures/README.md)
+(only the generated files are committed).
+
+They stay compressed on the GPU, which needs the Basis transcoder
+(`public/basis/basis_transcoder.{js,wasm}`, copied from three). Re-copy it after
+upgrading three, since its version must match three's `KTX2Loader`:
+
+```bash
+npm run sync:basis
+```
+
+Views take an `assetBaseUrl` (`import.meta.env.BASE_URL` here). In a COSMOS tool,
+pass the `__BASE_URL__` define plus `/`: Vite copies `public/` into the tool's
+output folder, so `textures/` and `basis/` resolve the same way.
 
 ### OEMs
 

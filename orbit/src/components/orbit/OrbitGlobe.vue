@@ -4,6 +4,7 @@ import type { EphemerisCache } from '../../three/orbit/ephemeris'
 import {
   GlobeView,
   type CameraMode,
+  type GraphicsSettings,
   type CameraUp,
   type EphemerisStatus,
   type SatelliteSpec,
@@ -32,6 +33,8 @@ const props = defineProps<{
   cameraMode: CameraMode
   cameraKey: string | null
   labelOptions: LabelOptions
+  /** Exposure / bloom / tone curve. */
+  graphics: GraphicsSettings
   cameraUp: CameraUp
   debug: boolean
   stats: boolean
@@ -67,12 +70,13 @@ const view = useSceneView(
   container,
   (el) =>
     new GlobeView(el, {
-      textureBaseUrl: `${import.meta.env.BASE_URL}textures/`,
+      assetBaseUrl: import.meta.env.BASE_URL,
       ephemeris: props.ephemeris,
       onEphemerisStatus,
       onMoonPhase,
       timeSource: props.clock,
       cameraUp: props.cameraUp,
+      graphics: props.graphics,
       debug: props.debug,
       stats: props.stats,
     }),
@@ -107,6 +111,10 @@ watch(
 watch(
   () => [props.cameraMode, props.cameraKey] as const,
   ([mode, key]) => view.value?.setCameraMode(mode, key),
+)
+watch(
+  () => props.graphics,
+  (g) => view.value?.setGraphics(g),
 )
 watch(
   () => props.cameraUp,

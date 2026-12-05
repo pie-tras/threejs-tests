@@ -30,6 +30,11 @@ export type FrameCallback = (dt: number) => boolean
 export type ResizeCallback = (size: Readonly<ViewportSize>) => void
 /** Called around every actual draw (not every animation frame — rendering is on demand). */
 export type RenderCallback = () => void
+/**
+ * Replaces the default `renderer.render(scene, camera)` for each draw, e.g. for a
+ * multi-pass (HDR / post-processing) pipeline.
+ */
+export type RenderFunction = (renderer: WebGLRenderer, scene: Scene, camera: Camera) => void
 
 /**
  * Owns the WebGL renderer, its canvas, sizing and the render loop.
@@ -79,6 +84,7 @@ export class Viewport {
 
   private scene: Scene | null = null
   private camera: Camera | null = null
+  private renderFn: RenderFunction | null = null
   private dirty = true
   private looping = false
   private lastTime = 0
@@ -96,6 +102,8 @@ export class Viewport {
     // We size the drawing buffer in device pixels ourselves (see applySize), so
     // three's own pixel-ratio multiplication must stay at 1.
     this.renderer.setPixelRatio(1)
+    // Count draw calls per frame, not per render() call (a pipeline makes several).
+    this.renderer.info.autoReset = false
 
     this.canvas = this.renderer.domElement
     Object.assign(this.canvas.style, {
@@ -140,6 +148,12 @@ export class Viewport {
     this.scene = scene
     this.camera = camera
     this.updateCamera()
+    this.requestRender()
+  }
+
+  /** Draw with `fn` instead of a plain `renderer.render` (null restores the default). */
+  setRenderFunction(fn: RenderFunction | null): void {
+    this.renderFn = fn
     this.requestRender()
   }
 
@@ -320,7 +334,9 @@ export class Viewport {
     this.dirty = false
     if (!this.scene || !this.camera || this.size.width === 0 || this.size.height === 0) return
     this.beforeRenderCallbacks.forEach((cb) => cb())
-    this.renderer.render(this.scene, this.camera)
+    this.renderer.info.reset()
+    if (this.renderFn) this.renderFn(this.renderer, this.scene, this.camera)
+    else this.renderer.render(this.scene, this.camera)
     this.afterRenderCallbacks.forEach((cb) => cb())
   }
 

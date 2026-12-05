@@ -1,0 +1,5 @@
+
+# Texture sources (multi-GB NASA originals); only generated .ktx2 files are committed
+orbit/texture-sources/
+orbit/public/textures/**/*.tif
+orbit/public/textures/**/*.exr

@@ -1,0 +1,5 @@
+numpy>=1.24
+Pillow>=10
+tifffile>=2023.7
+imagecodecs>=2023.7  # compressed TIFF codecs (LZW, Deflate, ...) for tifffile
+OpenEXR>=3.3  # File API used for reading / writing EXR

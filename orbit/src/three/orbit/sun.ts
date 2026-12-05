@@ -1,4 +1,5 @@
 import {
+  Color,
   type Camera,
   DirectionalLight,
   Group,
@@ -19,7 +20,15 @@ export interface SunOptions {
    */
   renderDistanceKm?: number
   lightIntensity?: number
+  /**
+   * Disc brightness in the HDR scene's units (a sunlit white surface ~ 1). The real
+   * ratio is ~1e5; this is enough to saturate and bloom while staying well inside
+   * half-float range. Default SUN_DISC_RADIANCE.
+   */
+  radiance?: number
 }
+
+export const SUN_DISC_RADIANCE = 300
 
 const _toSun = new Vector3()
 const _camPos = new Vector3()
@@ -50,7 +59,9 @@ export class Sun {
 
     this.mesh = new Mesh(
       new SphereGeometry(1, 32, 16),
-      new MeshBasicMaterial({ color: 0xffffff, toneMapped: false }),
+      new MeshBasicMaterial({
+        color: new Color().setScalar(options.radiance ?? SUN_DISC_RADIANCE),
+      }),
     )
     this.mesh.name = 'sun'
     // Placement depends on the camera, so it happens just before drawing; the

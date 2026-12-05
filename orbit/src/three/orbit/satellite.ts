@@ -16,7 +16,8 @@ import {
   type Vector3,
 } from 'three'
 import { osculatingOrbitPoints } from './orbit-math'
-import { disposeObject, setLinePositions } from '../core/util'
+import { disposeObject, setLayerDeep, setLinePositions } from '../core/util'
+import { LAYER } from '../core/hdr-pipeline'
 
 export interface SatelliteStyle {
   color: number | string
@@ -97,6 +98,8 @@ export class Satellite {
 
     this.object.name = `sat-${key}`
     this.object.add(this.orbit, this.path, this.marker)
+    // Drawn after tone mapping in their exact colours (see HdrPipeline).
+    setLayerDeep(this.object, LAYER.OVERLAY)
   }
 
   /**

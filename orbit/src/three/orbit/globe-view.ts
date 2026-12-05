@@ -7,10 +7,16 @@ import { stateAt } from './orbit-state'
 import type { SatelliteTrack } from './satellite-track'
 import { DebugOverlay, EARTH_ARC_HALF_SPAN_MS } from './debug-overlay'
 import { Earth } from './earth'
-import { Moon } from './moon'
+import { Moon, MOON_RADIUS_KM } from './moon'
 import { Satellite } from './satellite'
-import { Sun } from './sun'
+import { Sun, SUN_RADIUS_KM } from './sun'
 import { SceneView, type SceneViewOptions } from '../core/scene-view'
+import { HdrPipeline, LAYER, type HdrSettings } from '../core/hdr-pipeline'
+import { DATA, joinUrl, Ktx2TextureLoader } from '../core/ktx2'
+import { setLayerDeep } from '../core/util'
+import { StarField } from './starfield'
+import { AutoExposure } from './auto-exposure'
+import { AtmosphereShell, createTransmittanceLut, renderTransmittanceLut } from './atmosphere'
 import { sphereOccluder } from '../core/label-layer'
 import { geodeticToEcef, moonPhase } from './geo'
 import { LABEL_IDS, type GroundStation } from './labels'
@@ -58,8 +64,13 @@ const CONTROL_SETTINGS = {
 // Optional fields accept an explicit `undefined` (exactOptionalPropertyTypes) so
 // hosts can forward their own optional props without spreading conditionally.
 export interface GlobeViewOptions extends SceneViewOptions {
-  /** Base URL for texture assets, e.g. `${import.meta.env.BASE_URL}textures/`. */
-  textureBaseUrl: string
+  /**
+   * Base URL of the static assets (`textures/*.ktx2`, `basis/` transcoder), e.g.
+   * `import.meta.env.BASE_URL`, or `__BASE_URL__ + '/'` in a COSMOS tool.
+   */
+  assetBaseUrl: string
+  /** Initial rendering settings (exposure, bloom, tone curve, atmosphere). */
+  graphics?: Partial<GraphicsSettings> | undefined
   /** Ephemeris data; may be shared between renderers. Without it Earth stays unrotated. */
   ephemeris?: EphemerisCache | undefined
   /** Called when ephemeris availability for the current time changes. */
@@ -84,6 +95,16 @@ export interface GlobeViewOptions extends SceneViewOptions {
  *  - 'equatorial': J2000 pole (EME2000 Z). Earth's spin axis is ~vertical.
  */
 export type CameraUp = 'ecliptic' | 'equatorial'
+
+/**
+ * Rendering settings: the HDR pipeline's plus the atmosphere on / off and
+ * auto-exposure. With auto-exposure on, `exposureEv` is a compensation added to
+ * the metered exposure; off, it is the exposure.
+ */
+export interface GraphicsSettings extends HdrSettings {
+  atmosphere: boolean
+  autoExposure: boolean
+}
 
 /** See GlobeView.setCameraMode. */
 export type CameraMode = 'earth' | 'focus' | 'track'
@@ -116,6 +137,13 @@ interface SatelliteEntry {
 
 /** Path and osculating orbit are rebuilt at most this often (sim time); the marker every frame. */
 const SAT_GEOMETRY_REFRESH_MS = 1000
+
+/**
+ * Star map radiance scale against the rest of the HDR scene (sunlit surface ~ 1).
+ * Below black at 0 EV (sunlit Earth exposed), clear once auto-exposure opens up
+ * for the night side or deep space (see AutoExposure).
+ */
+const STAR_INTENSITY = 0.03
 
 /** Camera distance from the spacecraft when following starts (if farther). */
 const FOLLOW_DISTANCE_KM = 2500
@@ -168,6 +196,14 @@ export class GlobeView extends SceneView<PerspectiveCamera> {
   private readonly satellites = new Map<string, SatelliteEntry>()
   private timeSource: TimeSource | null = null
   readonly debugOverlay: DebugOverlay
+  readonly hdr: HdrPipeline
+  readonly stars = new StarField()
+  readonly atmosphere: AtmosphereShell
+  readonly autoExposure = new AutoExposure()
+  private autoExposureOn: boolean
+  /** Auto-exposure still easing towards its target: keep rendering. */
+  private adapting = false
+  private readonly ktx2: Ktx2TextureLoader
 
   private readonly ephemeris: EphemerisCache | undefined
   private readonly follower: EphemerisFollower | null
@@ -211,9 +247,55 @@ export class GlobeView extends SceneView<PerspectiveCamera> {
     this.viewport.canvas.addEventListener('wheel', onWheel, { passive: false })
     this.onDispose(() => this.viewport.canvas.removeEventListener('wheel', onWheel))
 
+    // HDR rendering: scene radiance -> bloom -> exposure / tone curve, with orbit
+    // lines and markers drawn afterwards in their exact colours (LAYER.OVERLAY).
+    this.hdr = new HdrPipeline(options.graphics)
+    this.hdr.setSize(this.viewport.size.pixelWidth, this.viewport.size.pixelHeight)
+    this.viewport.setRenderFunction(this.hdr.render)
+    this.onDispose(this.viewport.onResize((s) => this.hdr.setSize(s.pixelWidth, s.pixelHeight)))
+    this.onDispose(() => {
+      this.viewport.setRenderFunction(null)
+      this.hdr.dispose()
+    })
+    // Meter just before each render, with the camera where it will be drawn from.
+    this.autoExposureOn = options.graphics?.autoExposure ?? true
+    this.onDispose(this.viewport.onRender(() => this.updateExposure(), null))
+
+    this.ktx2 = new Ktx2TextureLoader(renderer, joinUrl(options.assetBaseUrl, 'basis/'))
+    this.onDispose(() => this.ktx2.dispose())
+    const textures = joinUrl(options.assetBaseUrl, 'textures/')
+
+    this.stars.setIntensity(STAR_INTENSITY)
+    this.scene.add(this.stars.mesh)
+    this.ktx2.load(joinUrl(textures, 'stars.ktx2'), { colorSpace: DATA }).then(
+      (t) => {
+        if (this.disposed) {
+          t.dispose()
+          return
+        }
+        this.stars.setTexture(t)
+        this.viewport.requestRender()
+      },
+      (err: unknown) => console.error('[GlobeView] failed to load the star map', err),
+    )
+    this.onDispose(() => this.stars.dispose())
+
+    // Atmosphere transmittance, precomputed once (shared by Earth and the sky shell).
+    const lut = createTransmittanceLut(renderer)
+    const refillLut = (): void => renderTransmittanceLut(renderer, lut)
+    this.viewport.canvas.addEventListener('webglcontextrestored', refillLut)
+    this.onDispose(() => {
+      this.viewport.canvas.removeEventListener('webglcontextrestored', refillLut)
+      lut.dispose()
+    })
+
     this.earth = new Earth({
-      dayTextureUrl: joinUrl(options.textureBaseUrl, 'day3600x1800.jpg'),
-      nightTextureUrl: joinUrl(options.textureBaseUrl, 'night3600x1800.jpg'),
+      loader: this.ktx2,
+      transmittance: lut.texture,
+      dayTextureUrl: joinUrl(textures, 'earth-day.ktx2'),
+      nightTextureUrl: joinUrl(textures, 'earth-night.ktx2'),
+      waterTextureUrl: joinUrl(textures, 'earth-water.ktx2'),
+      normalTextureUrl: joinUrl(textures, 'earth-normal.ktx2'),
       anisotropy: renderer.capabilities.getMaxAnisotropy(),
     })
     this.scene.add(this.earth.object)
@@ -221,6 +303,12 @@ export class GlobeView extends SceneView<PerspectiveCamera> {
       () => this.viewport.requestRender(),
       (err: unknown) => console.error('[GlobeView] failed to load Earth textures', err),
     )
+
+    // Sky / limb glow; shares the Earth's Sun direction vector.
+    this.atmosphere = new AtmosphereShell(this.earth.sunDirection, lut.texture)
+    this.scene.add(this.atmosphere.mesh)
+    this.onDispose(() => this.atmosphere.dispose())
+    if (options.graphics?.atmosphere === false) this.setAtmosphere(false)
 
     this.sun = new Sun({ renderDistanceKm: SUN_RENDER_DISTANCE_KM })
     this.scene.add(this.sun.object)
@@ -232,6 +320,8 @@ export class GlobeView extends SceneView<PerspectiveCamera> {
     this.debugOverlay = new DebugOverlay()
     this.scene.add(this.debugOverlay.world)
     this.earth.object.add(this.debugOverlay.body) // follows Earth's live orientation
+    setLayerDeep(this.debugOverlay.world, LAYER.OVERLAY)
+    setLayerDeep(this.debugOverlay.body, LAYER.OVERLAY)
     this.debugOverlay.setVisible(options.debug ?? false)
 
     // Labels show only with a direct line of sight (a hair inside the globe, so
@@ -282,7 +372,7 @@ export class GlobeView extends SceneView<PerspectiveCamera> {
         // The tracking camera is re-placed every frame too: a resize changes the
         // distance the full disk needs, and controls must not drift it.
         const placed = this.placeTrackingCamera()
-        return this.keepCameraAboveSurface() || placed
+        return this.keepCameraAboveSurface() || placed || this.adapting
       }),
     )
   }
@@ -482,6 +572,42 @@ export class GlobeView extends SceneView<PerspectiveCamera> {
     this.viewport.requestRender()
   }
 
+  /** Exposure (EV), auto-exposure, bloom, tone curve and atmosphere. */
+  setGraphics(settings: Partial<GraphicsSettings>): void {
+    const { atmosphere, autoExposure, ...hdr } = settings
+    this.hdr.setSettings(hdr)
+    if (atmosphere !== undefined) this.setAtmosphere(atmosphere)
+    if (autoExposure !== undefined && autoExposure !== this.autoExposureOn) {
+      this.autoExposureOn = autoExposure
+      this.autoExposure.reset()
+    }
+    this.viewport.requestRender()
+  }
+
+  /** Step auto-exposure (before each render); off, the offset is 0. */
+  private updateExposure(): void {
+    if (!this.autoExposureOn) {
+      this.hdr.adaptationEv = 0
+      this.adapting = false
+      return
+    }
+    this.adapting = this.autoExposure.update({
+      camera: this.camera,
+      sunDirection: this.earth.sunDirection,
+      earthRadiusKm: EARTH_RADIUS_KM,
+      moonPositionKm: this.moon.object.visible ? this.moon.object.position : null,
+      moonRadiusKm: MOON_RADIUS_KM,
+      sunPositionKm: this.sun.object.visible ? this.sun.positionKm : null,
+      sunRadiusKm: SUN_RADIUS_KM,
+    })
+    this.hdr.adaptationEv = this.autoExposure.ev
+  }
+
+  private setAtmosphere(on: boolean): void {
+    this.atmosphere.setVisible(on)
+    this.earth.setLook({ atmosphere: on })
+  }
+
   setDebug(enabled: boolean): void {
     this.debugOverlay.setVisible(enabled)
     this.updateDebugPaths()
@@ -636,8 +762,4 @@ function pathHalfSpanMs(track: SatelliteTrack, t: number): number {
 
 function upVector(up: CameraUp): Readonly<Vector3> {
   return up === 'ecliptic' ? ECLIPTIC_POLE : J2000_POLE
-}
-
-function joinUrl(base: string, path: string): string {
-  return base.endsWith('/') ? base + path : `${base}/${path}`
 }
