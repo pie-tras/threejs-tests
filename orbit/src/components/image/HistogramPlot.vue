@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
-import type { ImageStats } from '../three/image/image-stats'
-import { buildCurveLut, type StretchParams } from '../three/image/stretch'
+import type { ImageStats } from '../../three/image/image-stats'
+import { buildCurveLut, type StretchParams } from '../../three/image/stretch'
 
 /**
  * Histogram of an image (per channel, raw units) with the stretch's black / white
@@ -59,7 +59,7 @@ function draw(): void {
   el.style.height = `${HEIGHT}px`
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
   ctx.clearRect(0, 0, w, HEIGHT)
-  ctx.fillStyle = '#0b0b0b'
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.35)'
   ctx.fillRect(0, 0, w, HEIGHT)
 
   const r = range()

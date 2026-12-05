@@ -165,8 +165,8 @@ function updateLineDistances(line: Line, count: number): void {
 
 let _disc: Texture | null = null
 
-/** Shared round-point sprite (Points are square by default). */
-function discTexture(): Texture {
+/** Shared round-point sprite (Points are square by default). Never dispose it. */
+export function discTexture(): Texture {
   if (_disc) return _disc
   const size = 64
   const canvas = document.createElement('canvas')

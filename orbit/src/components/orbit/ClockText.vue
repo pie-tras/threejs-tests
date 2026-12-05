@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import type { SimClock } from '../three/orbit/sim-clock'
-import { formatUtc } from './time-format'
+import type { SimClock } from '../../three/orbit/sim-clock'
+import { formatUtc } from '../../util/time-format'
 import { useSimTime } from './useSimTime'
 
 const props = defineProps<{ clock: SimClock }>()
