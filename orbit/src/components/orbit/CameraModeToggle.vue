@@ -5,12 +5,13 @@ import type { CameraMode } from '../../three/orbit/globe-view'
 defineProps<{ mode: CameraMode; disabled: boolean }>()
 const emit = defineEmits<{ change: [mode: CameraMode] }>()
 
-const MODES: { value: CameraMode; icon: string; title: string }[] = [
-  { value: 'earth', icon: 'mdi-earth', title: 'Focus Earth' },
-  { value: 'focus', icon: 'mdi-crosshairs-gps', title: 'Focus target spacecraft' },
+const MODES: { value: CameraMode; icon: string; text: string; title: string }[] = [
+  { value: 'earth', icon: 'mdi-earth', text: 'Earth', title: 'Focus Earth' },
+  { value: 'focus', icon: 'mdi-crosshairs-gps', text: 'Focus', title: 'Focus target spacecraft' },
   {
     value: 'track',
     icon: 'mdi-satellite-uplink',
+    text: 'Track',
     title: 'Track target spacecraft (camera above it, facing Earth)',
   },
 ]
@@ -30,15 +31,22 @@ function select(v: unknown): void {
     divided
     @update:model-value="select"
   >
-    <v-btn v-for="m in MODES" :key="m.value" :value="m.value" :title="m.title" class="mode-btn">
-      <v-icon :icon="m.icon" size="20" />
-    </v-btn>
+    <v-btn
+      v-for="m in MODES"
+      :key="m.value"
+      :value="m.value"
+      :title="m.title"
+      :prepend-icon="m.icon"
+      :text="m.text"
+      class="mode-btn"
+    />
   </v-btn-toggle>
 </template>
 
 <style scoped>
 .mode-btn {
-  min-width: 42px !important;
-  padding: 0 8px !important;
+  padding: 0 10px !important;
+  text-transform: none;
+  letter-spacing: normal;
 }
 </style>

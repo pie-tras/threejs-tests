@@ -2,10 +2,10 @@
 import type { EphemerisCache } from '../../three/orbit/ephemeris'
 import type { SatelliteTrack } from '../../three/orbit/satellite-track'
 import type { SimClock } from '../../three/orbit/sim-clock'
-import { formatKm, formatKmh } from './target-format'
+import { formatKm, formatKmh, formatLat, formatLon } from './target-format'
 import { useTargetStats } from './useTargetStats'
 
-/** Altitude / speed under a spacecraft's scene label. Leaf: re-renders every sim second. */
+/** Altitude / speed / sub-point under a spacecraft's scene label. Leaf: re-renders every sim second. */
 const props = defineProps<{ clock: SimClock; ephemeris: EphemerisCache; track: SatelliteTrack }>()
 const { stats } = useTargetStats(props.clock, props.ephemeris, () => props.track)
 </script>
@@ -14,6 +14,8 @@ const { stats } = useTargetStats(props.clock, props.ephemeris, () => props.track
   <div v-if="stats" class="target-readout">
     <div>ALT {{ formatKm(stats.altitudeKm) }}</div>
     <div>SPD {{ formatKmh(stats.speedKmS) }}</div>
+    <div>LAT {{ formatLat(stats.lat) }}</div>
+    <div>LON {{ formatLon(stats.lon) }}</div>
   </div>
 </template>
 

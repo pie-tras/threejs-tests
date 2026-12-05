@@ -55,31 +55,34 @@ const GROUND_STATIONS: readonly GroundStation[] = [
 ]
 
 /**
- * Target spacecraft (telemetry HUD, orbit card, camera modes); null = none.
- * Defaults to the first OEM, and moves to it again if the target is removed,
- * unless the user picked "None".
+ * Target spacecraft (telemetry HUD, orbit card, camera modes); null = none. Only
+ * shown (not hidden) OEMs can be targets. When the target is removed or hidden it
+ * moves to the first shown OEM — or to none when every OEM is hidden, or when the
+ * user picked "None".
  */
 const targetKey = ref<string | null>(null)
+const cameraMode = ref<CameraMode>('earth')
 let noneChosen = false
-watch(library.oems, (list) => {
-  if (targetKey.value !== null && list.some((o) => o.key === targetKey.value)) return
-  targetKey.value = noneChosen ? null : (list[0]?.key ?? null)
-})
-const target = computed(
-  () => library.satellites.value.find((s) => s.track.key === targetKey.value) ?? null,
+watch(
+  library.visibleSatellites,
+  (list) => {
+    if (targetKey.value !== null && list.some((s) => s.track.key === targetKey.value)) return
+    // The target went away (hidden / removed): the camera returns to Earth.
+    if (targetKey.value !== null) cameraMode.value = 'earth'
+    targetKey.value = noneChosen ? null : (list[0]?.track.key ?? null)
+  },
+  { immediate: true },
 )
-/** The target when drawn (hidden spacecraft get no camera mode or HUD). */
-const visibleTarget = computed(() =>
-  target.value && !library.hidden.value.has(target.value.track.key) ? target.value : null,
+const target = computed(
+  () => library.visibleSatellites.value.find((s) => s.track.key === targetKey.value) ?? null,
 )
 function setTarget(key: string | null): void {
   noneChosen = key === null
   targetKey.value = key
 }
 
-const cameraMode = ref<CameraMode>('earth')
-// Hiding (or clearing) the target returns the camera to Earth.
-watch(visibleTarget, (t) => {
+// Clearing the target (picked None, or hidden / removed) returns the camera to Earth.
+watch(target, (t) => {
   if (!t) cameraMode.value = 'earth'
 })
 function setCameraMode(m: CameraMode): void {
@@ -154,7 +157,7 @@ const DEBUG_LEGEND = [
       <TimeControls :clock="clock" />
       <v-spacer />
       <TargetSelect
-        :satellites="library.satellites.value"
+        :satellites="library.visibleSatellites.value"
         :target-key="targetKey"
         class="mr-2"
         @change="setTarget"
@@ -162,7 +165,7 @@ const DEBUG_LEGEND = [
       <CameraModeToggle
         v-if="mode === 'globe'"
         :mode="cameraMode"
-        :disabled="!visibleTarget"
+        :disabled="!target"
         class="mr-2"
         @change="setCameraMode"
       />
@@ -239,7 +242,7 @@ const DEBUG_LEGEND = [
             :stations="GROUND_STATIONS"
             :target-key="targetKey"
             :camera-mode="cameraMode"
-            :camera-key="visibleTarget?.track.key ?? null"
+            :camera-key="target?.track.key ?? null"
             :label-options="labelOptions"
             :camera-up="cameraUp"
             :debug="debug"
@@ -260,14 +263,14 @@ const DEBUG_LEGEND = [
         </KeepAlive>
 
         <TelemetryHud
-          v-if="visibleTarget"
-          :key="visibleTarget.track.key"
+          v-if="target"
+          :key="target.track.key"
           class="hud"
           :clock="clock"
           :ephemeris="ephemeris"
-          :track="visibleTarget.track"
-          :name="visibleTarget.track.summary.objectName ?? visibleTarget.track.key"
-          :color="String(visibleTarget.color)"
+          :track="target.track"
+          :name="target.track.summary.objectName ?? target.track.key"
+          :color="String(target.color)"
         />
         <v-chip
           v-if="ephemerisStatus.state !== 'idle'"

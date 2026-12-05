@@ -73,7 +73,9 @@ async function upload(): Promise<void> {
         <div>Solid line / dot: OEM data</div>
         <div>Dashed line / pale dot: two-body estimate (no drag or perturbations)</div>
         <div>Ground track: one orbit back (faint) to one ahead, brightest at the spacecraft</div>
-        <div>Click an OEM to make it the target; the eye hides it from both views</div>
+        <div>
+          Click an OEM to make it the target; the eye hides it (hidden OEMs can't be targets)
+        </div>
       </div>
     </v-card-text>
 

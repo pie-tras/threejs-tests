@@ -24,7 +24,7 @@ function toggleHidden(): void {
   emit('set-hidden', props.summary.key, !props.hidden)
 }
 function makeTarget(): void {
-  emit('set-target', props.summary.key)
+  if (!props.hidden) emit('set-target', props.summary.key)
 }
 function remove(): void {
   emit('remove', props.summary.key)
@@ -32,7 +32,13 @@ function remove(): void {
 </script>
 
 <template>
-  <v-list-item class="oem" :class="{ hidden }" :active="target" @click="makeTarget">
+  <v-list-item
+    class="oem"
+    :class="{ hidden }"
+    :active="target"
+    :ripple="!hidden"
+    @click="makeTarget"
+  >
     <template #prepend>
       <v-icon :icon="hidden ? 'mdi-circle-outline' : 'mdi-circle'" size="small" :color="color" />
     </template>

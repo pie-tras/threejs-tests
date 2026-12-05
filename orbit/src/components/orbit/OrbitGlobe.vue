@@ -131,7 +131,7 @@ watch(
         v-show="labelOptions.bodies.show"
         :data-label="LABEL_IDS.sun"
         :data-label-occluded="occludedAttr(labelOptions.bodies)"
-        class="label"
+        class="label body"
       >
         <span class="reticle box sun-color" />
         <span class="tag"><span class="text">Sun</span></span>
@@ -140,7 +140,7 @@ watch(
         v-show="labelOptions.bodies.show"
         :data-label="LABEL_IDS.moon"
         :data-label-occluded="occludedAttr(labelOptions.bodies)"
-        class="label"
+        class="label body"
         :title="`Moon · ${moon.name}`"
       >
         <span class="reticle box moon-color" />
@@ -232,6 +232,17 @@ watch(
   top: -12px;
   width: 24px;
   height: 24px;
+}
+/* Sun / Moon: roomier, so the disc (≈ 10 px at the default field of view) clears it. */
+.body .box {
+  left: -18px;
+  top: -18px;
+  width: 36px;
+  height: 36px;
+}
+.body .tag {
+  left: 22px;
+  top: -9px;
 }
 .sun-color {
   color: #ffd54f;

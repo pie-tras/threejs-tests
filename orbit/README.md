@@ -55,8 +55,8 @@ Both views label the Sun, Moon, spacecraft and ground stations with Vuetify mark
 in an overlay; the scene positions each `[data-label]` element every render through
 `LabelLayer`, so three.js code stays UI-agnostic. On the globe a label shows only
 while there is a direct line of sight from the camera (the segment to the object
-misses the Earth — `sphereOccluder`): corner-bracket reticles for spacecraft and the
-Sun and Moon (name only, no icon). Ground stations are plain data in `OrbitView.vue`
+misses the Earth — `sphereOccluder`): corner-bracket reticles for spacecraft and, larger
+so the disc clears them, for the Sun and Moon (name only, no icon). Ground stations are plain data in `OrbitView.vue`
 (`GROUND_STATIONS`: name, geodetic lat / lon); they turn with the globe and sit on
 the ground-track map.
 
@@ -68,23 +68,26 @@ element `data-occluded` while blocked instead of hiding it.
 
 The **target** spacecraft is picked in the top bar (or by clicking an OEM in the
 list). Its live state is broadcast-style telemetry centred at the top of the scene
-(speed km/h, altitude above WGS84, geodetic latitude / longitude, OEM data vs
-two-body estimate). Every spacecraft label also carries a small ALT / SPD readout. The panel's orbit card lists the osculating elements
+(speed km/h, altitude above WGS84, OEM data vs two-body estimate). Every
+spacecraft label carries a small readout: altitude, speed and geodetic
+latitude / longitude. The panel's orbit card lists the osculating elements
 (periapsis / apoapsis altitude, eccentricity, inclination, RAAN, argument of
 periapsis, true anomaly, semi-major axis, period).
 
 3D camera modes (top bar, next to the target):
 
-- **Focus Earth** — orbit around Earth's centre.
-- **Focus satellite** — centred on the target and carried along with it; rotate /
+- **Earth** — orbit around Earth's centre.
+- **Focus** — centred on the target and carried along with it; rotate /
   zoom work around the craft (kept above the surface).
-- **Track satellite** — locked above the target looking straight down at Earth's
+- **Track** — locked above the target looking straight down at Earth's
   centre, far enough out that the whole disk fits the view, with the craft's
   velocity pointing up the screen. Rotation is off; the mouse wheel zooms along the
   same line (camera height above the craft, from 100 km out to 6× the default).
 
-Choose **None** in the target dropdown for no target. Clearing or hiding the target
-(eye button on the OEM) removes the HUD and returns the camera to Focus Earth.
+Only shown OEMs can be targets: hiding the target (eye button on the OEM) moves the
+target to the first shown OEM, or to **None** when every OEM is hidden. **None** can
+also be picked in the dropdown. With no target there is no HUD and the camera returns
+to Earth.
 
 Label options are saved in `localStorage` under
 `orbit-tool.orbit-view.label-options.v1` (namespaced: COSMOS tools share an origin).

@@ -6,8 +6,9 @@ import type { SimClock } from '../../three/orbit/sim-clock'
 import { useTargetStats } from './useTargetStats'
 
 /**
- * On-canvas telemetry for the target spacecraft (broadcast style): speed, altitude
- * and sub-satellite point, large and centred over the scene. A leaf: it re-renders
+ * On-canvas telemetry for the target spacecraft (broadcast style): speed and
+ * altitude, large and centred over the scene (the sub-point is on each spacecraft's
+ * label). A leaf: it re-renders
  * every sim second (see useTargetStats).
  */
 const props = defineProps<{
@@ -25,18 +26,11 @@ const DASH = '—'
 
 const fields = computed(() => {
   const s = stats.value
-  const angle = (v: number | null, pos: string, neg: string): [string, string] =>
-    v === null ? [DASH, ''] : [`${Math.abs(v).toFixed(2)}°`, v >= 0 ? pos : neg]
   return [
     { label: 'Speed', value: s ? int.format(s.speedKmS * 3600) : DASH, unit: 'km/h' },
     { label: 'Altitude', value: s ? one.format(s.altitudeKm) : DASH, unit: 'km' },
-    { label: 'Latitude', ...pair(angle(s?.lat ?? null, 'N', 'S')) },
-    { label: 'Longitude', ...pair(angle(s?.lon ?? null, 'E', 'W')) },
   ]
 })
-function pair([value, unit]: [string, string]): { value: string; unit: string } {
-  return { value, unit }
-}
 </script>
 
 <template>
