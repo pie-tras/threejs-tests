@@ -20,8 +20,10 @@ interface Label {
  * styling) into an absolutely positioned layer over the canvas, tags each element
  * with `data-label="<id>"`, and calls `scan(layer)`; the scene only sets each
  * element's `transform` (its top-left goes to the projected point — centre it with
- * CSS) and `visibility`. Labels whose point is off screen, behind the camera or
- * blocked by the `occluder` are hidden.
+ * CSS) and `visibility`. Labels whose point is off screen or behind the camera are
+ * hidden. Labels blocked by the `occluder` are hidden too, unless the element has
+ * `data-label-occluded="show"`: then it stays visible and gets a `data-occluded`
+ * attribute while blocked, for the host to style (e.g. greyed out).
  */
 export class LabelLayer {
   /** Optional line-of-sight test (e.g. "behind the Earth"). */
@@ -75,10 +77,17 @@ export class LabelLayer {
     _cam.setFromMatrixPosition(this.camera.matrixWorld)
     for (const { el, anchor } of this.labels.values()) {
       const pos = typeof anchor === 'function' ? anchor() : anchor
-      if (!pos || width <= 0 || height <= 0 || this.occluder?.(pos, _cam) === true) {
+      if (!pos || width <= 0 || height <= 0) {
         el.style.visibility = 'hidden'
         continue
       }
+      const occluded = this.occluder?.(pos, _cam) === true
+      if (occluded && el.dataset['labelOccluded'] !== 'show') {
+        el.style.visibility = 'hidden'
+        continue
+      }
+      if (occluded !== el.hasAttribute('data-occluded'))
+        el.toggleAttribute('data-occluded', occluded)
       _ndc.copy(pos).project(this.camera)
       const inside = Math.abs(_ndc.x) <= 1.05 && Math.abs(_ndc.y) <= 1.05 && _ndc.z <= 1
       el.style.visibility = inside ? 'visible' : 'hidden'

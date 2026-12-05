@@ -60,16 +60,30 @@ Moon, a crosshair for the Sun. Ground stations are plain data in `OrbitView.vue`
 (`GROUND_STATIONS`: name, geodetic lat / lon); they turn with the globe and sit on
 the ground-track map.
 
-The **target** spacecraft (picked in the Target card, or by clicking an OEM in the
-list) gets a live readout under its label in both views (altitude above WGS84, km;
-inertial speed, km/h) and a stats table: altitude, speed, geodetic sub-point, and
-the osculating elements (periapsis / apoapsis altitude, eccentricity, inclination,
-RAAN, argument of periapsis, true anomaly, semi-major axis, period), marked as OEM
-data or two-body estimate. *Follow with the 3D camera* centres the globe camera on
-the target and carries it along (rotate / zoom still work around the craft).
+View options → Labels has, per group (spacecraft, Sun & Moon, ground stations), a
+**Show** toggle (both modes) and a **Behind Earth** toggle (3D): with it on, a label
+stays visible while its object is hidden by the Earth, greyed and italic. The host
+opts in per element with `data-label-occluded="show"`; LabelLayer then marks the
+element `data-occluded` while blocked instead of hiding it.
 
-The eye button on an OEM hides it from both views; it stays listed and can still be
-the target.
+The **target** spacecraft is picked in the top bar (or by clicking an OEM in the
+list). Its live state is broadcast-style telemetry centred at the top of the scene
+(speed km/h, altitude above WGS84, geodetic latitude / longitude, OEM data vs
+two-body estimate). Every spacecraft label also carries a small ALT / SPD readout. The panel's orbit card lists the osculating elements
+(periapsis / apoapsis altitude, eccentricity, inclination, RAAN, argument of
+periapsis, true anomaly, semi-major axis, period).
+
+3D camera modes (top bar, next to the target):
+
+- **Focus Earth** — orbit around Earth's centre.
+- **Focus satellite** — centred on the target and carried along with it; rotate /
+  zoom work around the craft (kept above the surface).
+- **Track satellite** — locked above the target looking straight down at Earth's
+  centre, far enough out that the whole disk fits the view, with the craft's
+  velocity pointing up the screen. Camera input is off in this mode.
+
+A hidden target (eye button on the OEM) gets no HUD and the camera falls back to
+Focus Earth.
 
 ### Ground track
 

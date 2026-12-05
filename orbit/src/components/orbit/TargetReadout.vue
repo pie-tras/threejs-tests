@@ -5,7 +5,7 @@ import type { SimClock } from '../../three/orbit/sim-clock'
 import { formatKm, formatKmh } from './target-format'
 import { useTargetStats } from './useTargetStats'
 
-/** Altitude / speed under the target's scene label. Leaf: re-renders every sim second. */
+/** Altitude / speed under a spacecraft's scene label. Leaf: re-renders every sim second. */
 const props = defineProps<{ clock: SimClock; ephemeris: EphemerisCache; track: SatelliteTrack }>()
 const { stats } = useTargetStats(props.clock, props.ephemeris, () => props.track)
 </script>

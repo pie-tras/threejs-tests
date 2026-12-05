@@ -13,6 +13,7 @@ import {
 } from '../../three/orbit/labels'
 import type { SimClock } from '../../three/orbit/sim-clock'
 import { useSceneView } from '../../three/vue/useSceneView'
+import type { LabelOptions } from './label-options'
 import { moonIcon, moonOctant } from './moon-icons'
 import { formatLat, formatLon } from './target-format'
 import TargetReadout from './TargetReadout.vue'
@@ -32,6 +33,7 @@ const props = defineProps<{
   satellites: readonly SatelliteSpec[]
   stations: readonly GroundStation[]
   targetKey: string | null
+  labelOptions: LabelOptions
   stats: boolean
 }>()
 const emit = defineEmits<{ 'ephemeris-status': [status: EphemerisStatus] }>()
@@ -129,11 +131,17 @@ defineExpose({ fit: (): void => view.value?.fit() })
     <div ref="container" class="scene-view" />
 
     <div ref="labelLayer" class="labels">
-      <div :data-label="LABEL_IDS.sun" class="label body" title="Sub-solar point">
+      <div
+        v-show="labelOptions.bodies.show"
+        :data-label="LABEL_IDS.sun"
+        class="label body"
+        title="Sub-solar point"
+      >
         <v-icon icon="mdi-white-balance-sunny" color="amber-lighten-1" size="22" />
         <span class="text">Sun</span>
       </div>
       <div
+        v-show="labelOptions.bodies.show"
         :data-label="LABEL_IDS.moon"
         class="label body"
         :title="`Sub-lunar point · ${moon.name}`"
@@ -147,18 +155,26 @@ defineExpose({ fit: (): void => view.value?.fit() })
       <div v-for="g in lonLabels" :key="g.id" :data-label="g.id" class="label grid lon">
         {{ g.text }}
       </div>
-      <div v-for="s in stationLabels" :key="s.id" :data-label="s.id" class="label station">
+      <div
+        v-for="s in stationLabels"
+        v-show="labelOptions.stations.show"
+        :key="s.id"
+        :data-label="s.id"
+        class="label station"
+      >
         <v-icon icon="mdi-radio-tower" color="light-green-accent-2" size="14" />
         <span class="text">{{ s.name }}</span>
       </div>
-      <div v-for="s in satLabels" :key="s.id" :data-label="s.id" class="label sat">
+      <div
+        v-for="s in satLabels"
+        v-show="labelOptions.spacecraft.show"
+        :key="s.id"
+        :data-label="s.id"
+        class="label sat"
+        :class="{ target: s.key === targetKey }"
+      >
         <span class="text" :style="{ color: s.color }">{{ s.name }}</span>
-        <TargetReadout
-          v-if="s.key === targetKey"
-          :clock="clock"
-          :ephemeris="ephemeris"
-          :track="s.track"
-        />
+        <TargetReadout :clock="clock" :ephemeris="ephemeris" :track="s.track" />
       </div>
     </div>
 
@@ -195,6 +211,10 @@ defineExpose({ fit: (): void => view.value?.fit() })
 .sat {
   /* Name just right of the marker dot. */
   margin: -9px 0 0 8px;
+}
+.sat.target .text {
+  font-size: 13px;
+  font-weight: 700;
 }
 .station {
   /* Tower icon centred on the site. */

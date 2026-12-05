@@ -2,7 +2,7 @@
 import { computed, markRaw, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { DEBUG_COLORS } from '../../three/orbit/debug-overlay'
 import { EphemerisCache, HttpEphemerisSource } from '../../three/orbit/ephemeris'
-import type { CameraUp, EphemerisStatus } from '../../three/orbit/globe-view'
+import type { CameraMode, CameraUp, EphemerisStatus } from '../../three/orbit/globe-view'
 import type { GroundStation } from '../../three/orbit/labels'
 import { OemClient } from '../../three/orbit/oem-client'
 import { SimClock } from '../../three/orbit/sim-clock'
@@ -10,7 +10,18 @@ import { ephemerisStatusText } from './ephemeris-status'
 import GroundTrack from './GroundTrack.vue'
 import OemPanel from './OemPanel.vue'
 import OrbitGlobe from './OrbitGlobe.vue'
+import CameraModeToggle from './CameraModeToggle.vue'
+import {
+  DEFAULT_LABEL_OPTIONS,
+  LABEL_GROUPS,
+  type LabelGroup,
+  type LabelGroupOptions,
+  type LabelOptions,
+} from './label-options'
+import LabelOptionRow from './LabelOptionRow.vue'
 import TargetCard from './TargetCard.vue'
+import TargetSelect from './TargetSelect.vue'
+import TelemetryHud from './TelemetryHud.vue'
 import TimeControls from './TimeControls.vue'
 import { useOemLibrary } from './useOemLibrary'
 
@@ -43,26 +54,33 @@ const GROUND_STATIONS: readonly GroundStation[] = [
 ]
 
 /**
- * Target spacecraft (stats card, scene readout, follow camera). Defaults to the
+ * Target spacecraft (telemetry HUD, orbit card, camera modes). Defaults to the
  * first OEM, and moves to it again if the target is removed.
  */
 const targetKey = ref<string | null>(null)
-const follow = ref(false)
 watch(library.oems, (list) => {
   if (targetKey.value !== null && list.some((o) => o.key === targetKey.value)) return
   targetKey.value = list[0]?.key ?? null
 })
-/** Follow only a target that is drawn. */
-const followKey = computed(() =>
-  follow.value && targetKey.value !== null && !library.hidden.value.has(targetKey.value)
-    ? targetKey.value
-    : null,
+const target = computed(
+  () => library.satellites.value.find((s) => s.track.key === targetKey.value) ?? null,
+)
+/** The target when drawn (hidden spacecraft get no camera mode or HUD). */
+const visibleTarget = computed(() =>
+  target.value && !library.hidden.value.has(target.value.track.key) ? target.value : null,
 )
 function setTarget(key: string | null): void {
   targetKey.value = key
 }
-function setFollow(v: boolean): void {
-  follow.value = v
+
+const cameraMode = ref<CameraMode>('earth')
+function setCameraMode(m: CameraMode): void {
+  cameraMode.value = m
+}
+
+const labelOptions = shallowRef<LabelOptions>(DEFAULT_LABEL_OPTIONS)
+function setLabelOptions(group: LabelGroup, options: LabelGroupOptions): void {
+  labelOptions.value = { ...labelOptions.value, [group]: options }
 }
 
 type Mode = 'globe' | 'ground'
@@ -126,6 +144,19 @@ const DEBUG_LEGEND = [
       />
       <TimeControls :clock="clock" />
       <v-spacer />
+      <TargetSelect
+        :satellites="library.satellites.value"
+        :target-key="targetKey"
+        class="mr-2"
+        @change="setTarget"
+      />
+      <CameraModeToggle
+        v-if="mode === 'globe'"
+        :mode="visibleTarget ? cameraMode : 'earth'"
+        :disabled="!visibleTarget"
+        class="mr-2"
+        @change="setCameraMode"
+      />
 
       <v-menu :close-on-content-click="false" location="bottom end">
         <template #activator="{ props: activator }">
@@ -151,6 +182,29 @@ const DEBUG_LEGEND = [
               label="Performance stats"
               @update:model-value="setStats"
             />
+            <div>
+              <div class="text-overline">Labels</div>
+              <v-table density="compact" class="label-options">
+                <thead>
+                  <tr>
+                    <th />
+                    <th>Show</th>
+                    <th title="3D: keep showing (greyed) while behind the Earth">Behind Earth</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <LabelOptionRow
+                    v-for="g in LABEL_GROUPS"
+                    :key="g.group"
+                    :group="g.group"
+                    :title="g.title"
+                    :options="labelOptions[g.group]"
+                    :occluded-available="mode === 'globe'"
+                    @change="setLabelOptions"
+                  />
+                </tbody>
+              </v-table>
+            </div>
           </v-card-text>
         </v-card>
       </v-menu>
@@ -171,7 +225,9 @@ const DEBUG_LEGEND = [
             :satellites="library.visibleSatellites.value"
             :stations="GROUND_STATIONS"
             :target-key="targetKey"
-            :follow-key="followKey"
+            :camera-mode="cameraMode"
+            :camera-key="visibleTarget?.track.key ?? null"
+            :label-options="labelOptions"
             :camera-up="cameraUp"
             :debug="debug"
             :stats="stats"
@@ -184,11 +240,22 @@ const DEBUG_LEGEND = [
             :satellites="library.visibleSatellites.value"
             :stations="GROUND_STATIONS"
             :target-key="targetKey"
+            :label-options="labelOptions"
             :stats="stats"
             @ephemeris-status="setEphemerisStatus"
           />
         </KeepAlive>
 
+        <TelemetryHud
+          v-if="visibleTarget"
+          :key="visibleTarget.track.key"
+          class="hud"
+          :clock="clock"
+          :ephemeris="ephemeris"
+          :track="visibleTarget.track"
+          :name="visibleTarget.track.summary.objectName ?? visibleTarget.track.key"
+          :color="String(visibleTarget.color)"
+        />
         <v-chip
           v-if="ephemerisStatus.state !== 'idle'"
           class="overlay status"
@@ -210,15 +277,11 @@ const DEBUG_LEGEND = [
       <aside class="panel" :class="{ open: panelOpen }">
         <div class="panel-content">
           <TargetCard
-            :library="library"
+            v-if="target"
+            :target="target"
             :clock="clock"
             :ephemeris="ephemeris"
-            :target-key="targetKey"
-            :follow="follow"
-            :follow-available="mode === 'globe'"
             class="mb-2"
-            @set-target="setTarget"
-            @set-follow="setFollow"
           />
           <OemPanel
             :library="library"
@@ -263,6 +326,19 @@ const DEBUG_LEGEND = [
 }
 .legend {
   top: 8px;
+}
+.hud {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+}
+.label-options {
+  background: transparent;
+}
+.label-options th,
+.label-options td {
+  padding: 0 4px !important;
 }
 .swatch {
   display: inline-block;

@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, ref, useTemplateRef, watch } from 'vue'
 import type { EphemerisCache } from '../../three/orbit/ephemeris'
 import {
   GlobeView,
+  type CameraMode,
   type CameraUp,
   type EphemerisStatus,
   type SatelliteSpec,
@@ -10,6 +11,7 @@ import {
 import { LABEL_IDS, type GroundStation } from '../../three/orbit/labels'
 import type { SimClock } from '../../three/orbit/sim-clock'
 import { useSceneView } from '../../three/vue/useSceneView'
+import { occludedAttr, type LabelOptions } from './label-options'
 import { moonIcon, moonOctant } from './moon-icons'
 import TargetReadout from './TargetReadout.vue'
 
@@ -17,7 +19,8 @@ import TargetReadout from './TargetReadout.vue'
  * 3D globe: Earth, Moon, Sun and spacecraft in EME2000.
  *
  * Labels (reticle + name) are host markup tagged `data-label`; the view places them
- * every render and hides any without a direct line of sight (behind the Earth).
+ * every render and hides any without a direct line of sight (behind the Earth),
+ * or greys it out when its group is set to show behind the Earth.
  */
 const props = defineProps<{
   clock: SimClock
@@ -25,7 +28,10 @@ const props = defineProps<{
   satellites: readonly SatelliteSpec[]
   stations: readonly GroundStation[]
   targetKey: string | null
-  followKey: string | null
+  /** Camera mode and the spacecraft it applies to (null: focus Earth). */
+  cameraMode: CameraMode
+  cameraKey: string | null
+  labelOptions: LabelOptions
   cameraUp: CameraUp
   debug: boolean
   stats: boolean
@@ -74,7 +80,7 @@ const view = useSceneView(
     v.setSatellites(props.satellites)
     v.setGroundStations(props.stations)
     v.setTime(props.clock.now())
-    v.setFollowTarget(props.followKey)
+    v.setCameraMode(props.cameraMode, props.cameraKey)
   },
 )
 
@@ -87,7 +93,7 @@ watch(
   () => props.satellites,
   (s) => {
     view.value?.setSatellites(s)
-    view.value?.setFollowTarget(props.followKey)
+    view.value?.setCameraMode(props.cameraMode, props.cameraKey)
     void nextTick(bindLabels) // label elements re-rendered for the new list
   },
 )
@@ -99,8 +105,8 @@ watch(
   },
 )
 watch(
-  () => props.followKey,
-  (k) => view.value?.setFollowTarget(k),
+  () => [props.cameraMode, props.cameraKey] as const,
+  ([mode, key]) => view.value?.setCameraMode(mode, key),
 )
 watch(
   () => props.cameraUp,
@@ -121,21 +127,33 @@ watch(
     <div ref="container" class="scene-view" />
 
     <div ref="labelLayer" class="labels">
-      <div :data-label="LABEL_IDS.sun" class="label">
+      <div
+        v-show="labelOptions.bodies.show"
+        :data-label="LABEL_IDS.sun"
+        :data-label-occluded="occludedAttr(labelOptions.bodies)"
+        class="label"
+      >
         <span class="reticle cross sun-color" />
-        <span class="tag">
-          <v-icon icon="mdi-white-balance-sunny" color="amber-lighten-1" size="16" />
-          <span class="text">Sun</span>
-        </span>
+        <span class="tag"><span class="text">Sun</span></span>
       </div>
-      <div :data-label="LABEL_IDS.moon" class="label" :title="`Moon · ${moon.name}`">
+      <div
+        v-show="labelOptions.bodies.show"
+        :data-label="LABEL_IDS.moon"
+        :data-label-occluded="occludedAttr(labelOptions.bodies)"
+        class="label"
+        :title="`Moon · ${moon.name}`"
+      >
         <span class="reticle box moon-color" />
-        <span class="tag">
-          <v-icon :icon="moon.icon" color="blue-grey-lighten-4" size="16" />
-          <span class="text">Moon</span>
-        </span>
+        <span class="tag"><span class="text">Moon</span></span>
       </div>
-      <div v-for="s in stationLabels" :key="s.id" :data-label="s.id" class="label station">
+      <div
+        v-for="s in stationLabels"
+        v-show="labelOptions.stations.show"
+        :key="s.id"
+        :data-label="s.id"
+        :data-label-occluded="occludedAttr(labelOptions.stations)"
+        class="label station"
+      >
         <span class="tag">
           <v-icon icon="mdi-radio-tower" color="light-green-accent-2" size="14" />
           <span class="text">{{ s.name }}</span>
@@ -143,20 +161,17 @@ watch(
       </div>
       <div
         v-for="s in satLabels"
+        v-show="labelOptions.spacecraft.show"
         :key="s.id"
         :data-label="s.id"
+        :data-label-occluded="occludedAttr(labelOptions.spacecraft)"
         class="label"
         :class="{ target: s.key === targetKey }"
       >
         <span class="reticle box" :style="{ color: s.color }" />
         <span class="tag">
           <span class="text" :style="{ color: s.color }">{{ s.name }}</span>
-          <TargetReadout
-            v-if="s.key === targetKey"
-            :clock="clock"
-            :ephemeris="ephemeris"
-            :track="s.track"
-          />
+          <TargetReadout :clock="clock" :ephemeris="ephemeris" :track="s.track" />
         </span>
       </div>
     </div>
@@ -181,6 +196,14 @@ watch(
   width: 0;
   height: 0;
   white-space: nowrap;
+}
+/* Behind the Earth but set to show anyway: greyed, dashed-looking. */
+.label[data-occluded] {
+  opacity: 0.45;
+  filter: grayscale(1);
+}
+.label[data-occluded] .text {
+  font-style: italic;
 }
 .reticle {
   position: absolute;

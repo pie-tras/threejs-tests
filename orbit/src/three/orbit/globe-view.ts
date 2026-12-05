@@ -3,6 +3,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import type { EphemerisCache, EphemerisState } from './ephemeris'
 import { EphemerisFollower, type EphemerisStatus, type TimeSource } from './ephemeris-follower'
 import { propagateKepler } from './orbit-math'
+import { stateAt } from './orbit-state'
 import type { SatelliteTrack } from './satellite-track'
 import { DebugOverlay, EARTH_ARC_HALF_SPAN_MS } from './debug-overlay'
 import { Earth } from './earth'
@@ -84,6 +85,9 @@ export interface GlobeViewOptions extends SceneViewOptions {
  */
 export type CameraUp = 'ecliptic' | 'equatorial'
 
+/** See GlobeView.setCameraMode. */
+export type CameraMode = 'earth' | 'focus' | 'track'
+
 export type { EphemerisStatus, TimeSource }
 
 /**
@@ -119,6 +123,10 @@ const FOLLOW_DISTANCE_KM = 2500
 const FOLLOW_MIN_DISTANCE_KM = 50
 /** On unfollow the camera backs out to at least this distance (whole globe in view). */
 const UNFOLLOW_DISTANCE_KM = EARTH_RADIUS_KM * 3.5
+/** 'track': the Earth's disk spans this fraction of the narrower half field of view. */
+const TRACK_DISK_FILL = 0.8
+/** 'track': minimum camera height above the craft (for high orbits). */
+const TRACK_MIN_ABOVE_KM = EARTH_RADIUS_KM * 0.5
 /** While following, the camera is kept at least this far above the surface. */
 const FOLLOW_MIN_ALTITUDE_KM = 30
 /**
@@ -162,8 +170,10 @@ export class GlobeView extends SceneView<PerspectiveCamera> {
   private cameraUp: CameraUp
   private trajectoryPending = false
   private trajectoryFailedAt = -Infinity
-  /** Followed satellite (OEM key) and where it was last placed (camera moves by the delta). */
-  private followKey: string | null = null
+  private cameraMode: CameraMode = 'earth'
+  /** Spacecraft (OEM key) the camera focuses on / tracks; null in 'earth' mode. */
+  private cameraKey: string | null = null
+  /** Where the focused craft was last placed (the camera moves by the delta). */
   private readonly followLast = new Vector3()
   private followHasLast = false
   private stationIds: string[] = []
@@ -248,7 +258,10 @@ export class GlobeView extends SceneView<PerspectiveCamera> {
       this.viewport.onFrame(() => {
         const t = this.timeSource?.now()
         if (t !== undefined && t !== this.timeMs) this.setTime(t)
-        return this.keepCameraAboveSurface()
+        // The tracking camera is re-placed every frame too: a resize changes the
+        // distance the full disk needs, and controls must not drift it.
+        const placed = this.placeTrackingCamera()
+        return this.keepCameraAboveSurface() || placed
       }),
     )
   }
@@ -271,29 +284,71 @@ export class GlobeView extends SceneView<PerspectiveCamera> {
     this.viewport.requestRender()
   }
   /**
-   * Keep the camera centred on a spacecraft (OEM key), moving with it; null returns
-   * the camera's focus to Earth's centre. Rotate / zoom still work around the craft.
+   * Camera behaviour:
+   *  - 'earth': orbit around Earth's centre (default)
+   *  - 'focus': centred on spacecraft `key`, moving with it; rotate / zoom around it
+   *  - 'track': locked above spacecraft `key`, looking straight down at Earth's
+   *    centre, far enough out that the full disk fits; its velocity is screen-up
+   * A null key means 'earth'.
    */
-  setFollowTarget(key: string | null): void {
-    if (key === this.followKey) return
-    this.followKey = key
-    this.followHasLast = false
+  setCameraMode(mode: CameraMode, key: string | null): void {
+    const m: CameraMode = key === null ? 'earth' : mode
+    const k = m === 'earth' ? null : key
+    if (m === this.cameraMode && k === this.cameraKey) return
     const controls = this.controls
-    if (key === null) {
+    if (this.cameraMode === 'track') this.camera.up.copy(upVector(this.cameraUp))
+    this.cameraMode = m
+    this.cameraKey = k
+    this.followHasLast = false
+    controls.enabled = m !== 'track'
+    controls.minDistance = m === 'focus' ? FOLLOW_MIN_DISTANCE_KM : CONTROL_SETTINGS.minDistance
+    if (m === 'earth') {
       controls.target.set(0, 0, 0)
-      controls.minDistance = CONTROL_SETTINGS.minDistance
       // Back out to a whole-globe view along the current direction.
       if (this.camera.position.length() < UNFOLLOW_DISTANCE_KM) {
         this.camera.position.setLength(UNFOLLOW_DISTANCE_KM)
       }
       controls.update()
-    } else {
-      controls.minDistance = FOLLOW_MIN_DISTANCE_KM
-      const entry = this.satellites.get(key)
-      const pos = entry?.view.markerPosition
+    } else if (m === 'focus') {
+      const pos = this.satellites.get(k ?? '')?.view.markerPosition
       if (pos) this.jumpToFollowed(pos)
+    } else {
+      this.placeTrackingCamera()
     }
     this.viewport.requestRender()
+  }
+
+  private get focusKey(): string | null {
+    return this.cameraMode === 'focus' ? this.cameraKey : null
+  }
+
+  /** 'track' mode placement; returns whether the camera moved. */
+  private placeTrackingCamera(): boolean {
+    if (this.cameraMode !== 'track' || this.cameraKey === null) return false
+    const entry = this.satellites.get(this.cameraKey)
+    if (!entry || !Number.isFinite(this.timeMs)) return false
+    if (stateAt(entry.track, this.timeMs, _trackR, _trackV) === null) return false
+    const cam = this.camera
+    const halfV = ((cam.fov / 2) * Math.PI) / 180
+    const half = Math.min(halfV, Math.atan(Math.tan(halfV) * cam.aspect))
+    const r = _trackR.length()
+    const d = Math.max(EARTH_RADIUS_KM / Math.sin(half * TRACK_DISK_FILL), r + TRACK_MIN_ABOVE_KM)
+    // Screen-up: the velocity's component across the line of sight.
+    _trackUp.copy(_trackV).addScaledVector(_trackR, -_trackV.dot(_trackR) / (r * r))
+    if (_trackUp.lengthSq() === 0) _trackUp.copy(upVector(this.cameraUp))
+    _trackUp.normalize()
+    _trackPos.copy(_trackR).multiplyScalar(d / r)
+    if (
+      cam.position.distanceToSquared(_trackPos) < 1e-6 &&
+      cam.up.distanceToSquared(_trackUp) < 1e-12
+    ) {
+      return false
+    }
+    cam.position.copy(_trackPos)
+    cam.up.copy(_trackUp)
+    cam.lookAt(0, 0, 0)
+    this.controls.target.set(0, 0, 0)
+    return true
   }
 
   /** Re-centre on the followed craft at `pos`, closing in to FOLLOW_DISTANCE_KM. */
@@ -312,7 +367,7 @@ export class GlobeView extends SceneView<PerspectiveCamera> {
 
   /** Move camera + focus with the followed craft (same offset: rotation is kept). */
   private trackFollowed(key: string, pos: Readonly<Vector3>): void {
-    if (key !== this.followKey) return
+    if (key !== this.focusKey) return
     if (!this.followHasLast) {
       this.jumpToFollowed(pos)
       return
@@ -325,7 +380,7 @@ export class GlobeView extends SceneView<PerspectiveCamera> {
 
   /** While following, rotating about a low craft could put the camera underground. */
   private keepCameraAboveSurface(): boolean {
-    if (this.followKey === null) return false
+    if (this.focusKey === null) return false
     const min = EARTH_RADIUS_KM + FOLLOW_MIN_ALTITUDE_KM
     if (this.camera.position.length() >= min) return false
     this.camera.position.setLength(min)
@@ -361,7 +416,7 @@ export class GlobeView extends SceneView<PerspectiveCamera> {
         entry.view.dispose()
         this.satellites.delete(key)
         this.labels.setPosition(LABEL_IDS.satellite(key), null)
-        if (key === this.followKey) this.followHasLast = false
+        if (key === this.cameraKey) this.followHasLast = false
       }
     }
     for (const [key, spec] of wanted) {
@@ -440,6 +495,7 @@ export class GlobeView extends SceneView<PerspectiveCamera> {
       }
       const marker = view.markerPosition
       if (marker) this.trackFollowed(track.key, marker)
+      if (track.key === this.cameraKey) this.placeTrackingCamera()
 
       if (!(Math.abs(tRef - entry.orbitAt) < SAT_GEOMETRY_REFRESH_MS)) {
         view.setOrbitFromState(_satPos, _satVel)
@@ -525,7 +581,8 @@ export class GlobeView extends SceneView<PerspectiveCamera> {
   private createControls(): OrbitControls {
     const controls = new OrbitControls(this.camera, this.viewport.canvas)
     Object.assign(controls, CONTROL_SETTINGS)
-    if (this.followKey !== null) controls.minDistance = FOLLOW_MIN_DISTANCE_KM
+    if (this.cameraMode === 'focus') controls.minDistance = FOLLOW_MIN_DISTANCE_KM
+    controls.enabled = this.cameraMode !== 'track'
     return controls
   }
 }
@@ -534,6 +591,10 @@ const _satPos = new Vector3()
 const _satVel = new Vector3()
 const _estPos = new Vector3()
 const _offset = new Vector3()
+const _trackR = new Vector3()
+const _trackV = new Vector3()
+const _trackUp = new Vector3()
+const _trackPos = new Vector3()
 const _labelCam = new Vector3()
 const _labelSun = new Vector3()
 

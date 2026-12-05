@@ -38,18 +38,12 @@ export interface StatRow {
   hint?: string
 }
 
-/** Rows for the stats table: position first, then the osculating elements. */
-export function statRows(s: TargetStats): { state: StatRow[]; elements: StatRow[] } {
-  const state: StatRow[] = [
-    { label: 'Altitude', value: formatKm(s.altitudeKm), hint: 'Above the WGS84 ellipsoid' },
-    { label: 'Speed', value: formatKmh(s.speedKmS), hint: 'Inertial (EME2000)' },
-    { label: 'Latitude', value: formatLat(s.lat), hint: 'Geodetic' },
-    { label: 'Longitude', value: formatLon(s.lon) },
-  ]
+/** Osculating-element rows for the stats table. */
+export function elementRows(s: TargetStats): StatRow[] {
   const e = s.elements
-  if (!e) return { state, elements: [] }
+  if (!e) return []
   const alt = (r: number): string => formatKm(r - EARTH_RADIUS_KM)
-  const elements: StatRow[] = [
+  return [
     {
       label: 'Periapsis',
       value: alt(e.periapsisRadiusKm),
@@ -71,7 +65,6 @@ export function statRows(s: TargetStats): { state: StatRow[]; elements: StatRow[
       value: e.periodS === null ? 'unbound' : formatDuration(e.periodS * 1000),
     },
   ]
-  return { state, elements }
 }
 
 export { DASH }
